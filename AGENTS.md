@@ -7,3 +7,11 @@ This version has breaking changes — APIs, conventions, and file structure may 
 This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
 
 <!-- END:nextjs-agent-rules -->
+
+## Project guidance
+
+- This project uses npm; `package.json` is the source of truth for scripts and dependencies.
+- Before changing Next.js code, read the relevant guide in `node_modules/next/dist/docs/` for the installed Next.js version. Prefer those docs over remembered conventions or skill guidance.
+- For Next.js routing, data fetching, caching, or rendering decisions, consult `.agents/skills/next-best-practices/SKILL.md`. For React rendering or performance work, consult `.agents/skills/vercel-react-best-practices/SKILL.md`. For new UI or visual redesigns, consult `.agents/skills/frontend-design/SKILL.md`.
+- Keep changes aligned with the existing App Router structure and avoid adding dependencies unless needed.
+- For application changes, run `npm run lint` and `npm run build`.
