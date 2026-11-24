@@ -417,8 +417,9 @@ export default function Home() {
           body: JSON.stringify({ email, password }),
         },
       );
+      const workspace = await loadWorkspace();
       setUser(session.user);
-      applyWorkspace(await loadWorkspace());
+      applyWorkspace(workspace);
     } catch (error) {
       setError(errorText(error));
     } finally {

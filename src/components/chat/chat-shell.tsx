@@ -11,12 +11,11 @@ import {
   Sun,
   Trash2,
 } from "lucide-react";
-import { useSyncExternalStore, type ReactNode } from "react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
+import { useTheme, type Theme } from "@/lib/use-theme";
 
 type Chat = { id: string; title: string; createdAt?: string };
 type Visibility = "private" | "public";
-type Theme = "system" | "light" | "dark";
 
 type Props = {
   children: ReactNode;
@@ -35,32 +34,6 @@ type Props = {
   busy?: boolean;
 };
 
-function getTheme(): Theme {
-  const saved = localStorage.getItem("theme");
-  return saved === "dark" || saved === "light" ? saved : "system";
-}
-
-function subscribeTheme(notify: () => void) {
-  const media = matchMedia("(prefers-color-scheme: dark)");
-  const apply = () => {
-    const theme = getTheme();
-    document.documentElement.classList.toggle(
-      "dark",
-      theme === "dark" || (theme === "system" && media.matches),
-    );
-    notify();
-  };
-  apply();
-  media.addEventListener("change", apply);
-  window.addEventListener("storage", apply);
-  window.addEventListener("chat-theme", apply);
-  return () => {
-    media.removeEventListener("change", apply);
-    window.removeEventListener("storage", apply);
-    window.removeEventListener("chat-theme", apply);
-  };
-}
-
 function historyGroup(timestamp?: string) {
   const today = new Date();
   const date = new Date(timestamp ?? "");
@@ -77,7 +50,7 @@ function historyGroup(timestamp?: string) {
 export function ChatShell(props: Props) {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
-  const theme = useSyncExternalStore(subscribeTheme, getTheme, () => "system");
+  const { theme, setTheme } = useTheme();
   const groups = new Map<string, Chat[]>();
   for (const chat of props.chats) {
     const label = historyGroup(chat.createdAt);
@@ -185,10 +158,7 @@ export function ChatShell(props: Props) {
               <select
                 aria-label="Theme"
                 value={theme}
-                onChange={(event) => {
-                  localStorage.setItem("theme", event.target.value);
-                  window.dispatchEvent(new Event("chat-theme"));
-                }}
+                onChange={(event) => setTheme(event.target.value as Theme)}
               >
                 <option value="system">System theme</option>
                 <option value="light">Light theme</option>
