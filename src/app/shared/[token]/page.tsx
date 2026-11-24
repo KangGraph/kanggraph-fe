@@ -1,13 +1,68 @@
 "use client";
 
+import type { UIMessage } from "ai";
+import { Globe } from "lucide-react";
 import { useEffect, useState } from "react";
+import { ChatTranscript } from "@/components/chat/chat-transcript";
 import { api } from "@/lib/api";
 
-type Shared = { chat: { title: string }; messages: { id: string; role: string; parts?: { type: string; text?: string }[] }[] };
+type SharedChat = { chat: { title: string }; messages: UIMessage[] };
 
-export default function SharedChat({ params }: { params: Promise<{ token: string }> }) {
-  const [data, setData] = useState<Shared | null>(null);
+export default function SharedChatPage({
+  params,
+}: {
+  params: Promise<{ token: string }>;
+}) {
+  const [data, setData] = useState<SharedChat>();
   const [error, setError] = useState("");
-  useEffect(() => { void params.then(({ token }) => api<Shared>(`/shared/${token}`)).then(setData).catch((e) => setError((e as Error).message)); }, [params]);
-  return <main className="mx-auto min-h-screen max-w-3xl px-6 py-10"><h1 className="text-2xl font-semibold">{data?.chat.title ?? "Shared conversation"}</h1><p className="mb-8 mt-2 text-sm text-zinc-500">Read-only shared chat</p>{error && <p role="alert">{error}</p>}{data?.messages.map((message) => <article key={message.id} className="my-6"><strong>{message.role === "user" ? "You" : "KangGraph"}</strong>{message.parts?.map((part, i) => part.type === "text" ? <p key={i} className="whitespace-pre-wrap">{part.text}</p> : null)}</article>)}</main>;
+
+  useEffect(() => {
+    let current = true;
+    void params
+      .then(({ token }) =>
+        api<SharedChat>(`/shared/${encodeURIComponent(token)}`),
+      )
+      .then((value) => {
+        if (current) setData(value);
+      })
+      .catch((failure: unknown) => {
+        if (current)
+          setError(
+            failure instanceof Error
+              ? failure.message
+              : "Could not open this conversation.",
+          );
+      });
+    return () => {
+      current = false;
+    };
+  }, [params]);
+
+  return (
+    <main className="flex h-dvh flex-col overflow-hidden bg-sidebar">
+      <header className="flex min-h-14 items-center gap-2 px-4 text-sm md:px-6">
+        <Globe size={15} className="text-muted-foreground" />
+        <h1 className="truncate font-medium">
+          {data?.chat.title ?? "Shared conversation"}
+        </h1>
+        <span className="ml-auto shrink-0 text-xs text-muted-foreground">
+          Read-only shared chat
+        </span>
+      </header>
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden border-t bg-background md:rounded-t-xl">
+        <ChatTranscript
+          messages={data?.messages ?? []}
+          status={error ? "error" : "ready"}
+          error={error}
+          readOnly
+        >
+          {!error && (
+            <p className="text-sm text-muted-foreground" role="status">
+              {data ? "No messages yet." : "Loading conversation…"}
+            </p>
+          )}
+        </ChatTranscript>
+      </div>
+    </main>
+  );
 }
