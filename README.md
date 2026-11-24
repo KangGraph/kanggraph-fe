@@ -8,3 +8,7 @@ pnpm dev
 ```
 
 Authentication uses same-site HttpOnly cookies. Never put provider API keys in frontend environment variables.
+
+## Fly.io deployment
+
+Pushes to `main` deploy the `kanggraph-fe` app in `iad` using Fly.io. Configure the GitHub Actions repository secret `FLY_API_TOKEN` with a Fly API token before enabling deployments. One-time setup: create the Fly app named `kanggraph-fe` in `iad` (for example, `fly apps create kanggraph-fe`). The workflow does not create Fly resources or deploy on pull requests.
