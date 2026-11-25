@@ -9,8 +9,10 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 
 FROM dependencies AS build
-ARG NEXT_PUBLIC_API_BASE_URL=https://kanggraph-be.fly.dev/api/v1
+ARG NEXT_PUBLIC_API_BASE_URL=/api/v1
+ARG API_PROXY_TARGET=https://kanggraph-be.fly.dev
 ENV NEXT_PUBLIC_API_BASE_URL=$NEXT_PUBLIC_API_BASE_URL
+ENV API_PROXY_TARGET=$API_PROXY_TARGET
 COPY . .
 RUN pnpm run build
 

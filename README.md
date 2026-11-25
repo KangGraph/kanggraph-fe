@@ -1,6 +1,6 @@
 # KangGraph frontend
 
-The frontend runs on port 3000 and calls the Nest API directly (default `http://localhost:3001/api/v1`). Copy `.env.example` to `.env.local` to override `NEXT_PUBLIC_API_BASE_URL`.
+The frontend runs on port 3000 and proxies browser API requests from `/api/v1` to the Nest API. The proxy target defaults to `http://localhost:3001`; set `API_PROXY_TARGET` to override it. Fly's Docker build targets `https://kanggraph-be.fly.dev`, keeping session cookies same-origin in the browser.
 
 ```sh
 pnpm install --frozen-lockfile
