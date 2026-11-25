@@ -225,6 +225,7 @@ export default function Home() {
 
   async function send(text = prompt) {
     if ((!text.trim() && !attachments.length) || locked || !modelId) return;
+    const isFirstMessage = !chat.messages.some((message) => message.role === "user");
     setPreparing(true);
     setError("");
     setNotice("");
@@ -260,6 +261,14 @@ export default function Home() {
       );
       setPreparing(false);
       await response;
+      if (isFirstMessage) {
+        const { chat: refreshed } = await api<{ chat: Chat }>(`/chats/${id}`);
+        setChats((current) =>
+          current.map((item) =>
+            item.id === id ? { ...item, title: refreshed.title } : item,
+          ),
+        );
+      }
     } catch (error) {
       setError(errorText(error));
     } finally {
