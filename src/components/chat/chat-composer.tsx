@@ -114,6 +114,13 @@ export function ChatComposer(props: ChatComposerProps) {
         disabled={props.disabled}
         rows={3}
         className="block min-h-24 w-full resize-none bg-transparent px-4 pt-3.5 pb-1.5 text-[13px] leading-relaxed outline-none placeholder:text-muted-foreground/70"
+        onPaste={(event) => {
+          const files = Array.from(event.clipboardData.files);
+          if (!files.length) return;
+          event.preventDefault();
+          if (!props.disabled && !props.busy && !props.uploading)
+            props.onUpload(files);
+        }}
         onKeyDown={(event) => {
           if (
             event.key === "Enter" &&
