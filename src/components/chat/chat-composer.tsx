@@ -34,15 +34,49 @@ export type ChatComposerProps = {
   uploading?: boolean;
   onUpload: (files: File[]) => void;
   onRemoveAttachment: (id: string) => void;
+  ragEnabled: boolean;
+  onRagEnabledChange: (enabled: boolean) => void;
+  ragDocument: {
+    name: string;
+    status: "queued" | "indexing" | "ready" | "failed";
+    page: number | null;
+    totalPages: number | null;
+    error: string | null;
+  } | null;
+  ragUploading: boolean;
+  ragError: string;
+  onRagUpload: (files: File[]) => void;
+  onClearRagDocument: () => void;
 };
 
 export function ChatComposer(props: ChatComposerProps) {
   const fileRef = useRef<HTMLInputElement>(null);
+  const ragFileRef = useRef<HTMLInputElement>(null);
+  const ragStatusError =
+    props.ragError ||
+    (props.ragDocument?.status === "failed"
+      ? props.ragDocument.error || "Could not process this PDF. Choose another PDF to try again."
+      : "");
+  const ragStatus = props.ragUploading
+    ? "Uploading PDF…"
+    : !props.ragDocument
+      ? "Choose one PDF to ask questions about it."
+      : props.ragDocument.status === "queued"
+        ? "PDF received. Waiting to process it…"
+        : props.ragDocument.status === "indexing"
+          ? props.ragDocument.page !== null &&
+            props.ragDocument.totalPages !== null &&
+            props.ragDocument.totalPages > 0
+            ? `Processing page ${props.ragDocument.page} of ${props.ragDocument.totalPages}.`
+            : "Processing your PDF. This can take a little while."
+          : "Ready to answer questions from this PDF.";
   const canSend = Boolean(
-    (props.value.trim() || props.attachments.length) &&
+    (props.value.trim() || (!props.ragEnabled && props.attachments.length)) &&
     props.modelId &&
     !props.disabled &&
-    !props.uploading,
+    !props.uploading &&
+    !props.ragUploading &&
+    (!props.ragEnabled || props.ragDocument?.status === "ready"),
   );
 
   return (
@@ -53,7 +87,100 @@ export function ChatComposer(props: ChatComposerProps) {
         if (!props.busy && canSend) props.onSend();
       }}
     >
-      {Boolean(props.attachments.length || props.uploading) && (
+      <div className="flex min-h-11 items-center justify-between gap-3 border-b border-border/50 px-4 py-2">
+        <div className="min-w-0">
+          <label
+            htmlFor="document-rag-toggle"
+            className="cursor-pointer text-xs font-medium"
+          >
+            Use document RAG
+          </label>
+          <p
+            id="document-rag-description"
+            className="text-xs text-muted-foreground"
+          >
+            {props.ragEnabled
+              ? "Ask questions using one PDF only."
+              : props.attachments.length || props.uploading
+                ? "Remove regular attachments before enabling document mode."
+                : "Off by default; normal chat and file uploads stay unchanged."}
+          </p>
+        </div>
+        <input
+          id="document-rag-toggle"
+          type="checkbox"
+          role="switch"
+          checked={props.ragEnabled}
+          onChange={(event) => props.onRagEnabledChange(event.target.checked)}
+          disabled={
+            props.disabled ||
+            props.busy ||
+            props.ragUploading ||
+            (!props.ragEnabled &&
+              Boolean(props.attachments.length || props.uploading))
+          }
+          aria-describedby="document-rag-description"
+          className="relative h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full border border-border bg-muted transition-colors checked:border-foreground checked:bg-foreground before:absolute before:left-0.5 before:top-0.5 before:size-5 before:rounded-full before:bg-foreground before:content-[''] before:transition-transform checked:before:translate-x-5 checked:before:bg-background disabled:cursor-not-allowed"
+        />
+      </div>
+      {props.ragEnabled && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-border/50 px-3 py-2.5">
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-xs font-medium">
+              {props.ragDocument?.name ?? "No PDF selected"}
+            </p>
+            <p
+              role={ragStatusError ? "alert" : "status"}
+              aria-live={ragStatusError ? "assertive" : "polite"}
+              className={`text-xs ${ragStatusError ? "text-destructive" : "text-muted-foreground"}`}
+            >
+              {ragStatusError || ragStatus}
+            </p>
+            {props.ragDocument?.status === "indexing" &&
+              props.ragDocument.page !== null &&
+              props.ragDocument.totalPages !== null &&
+              props.ragDocument.totalPages > 0 && (
+                <progress
+                  aria-label="PDF processing progress"
+                  value={props.ragDocument.page}
+                  max={props.ragDocument.totalPages}
+                  className="mt-1 block h-1 w-full"
+                />
+              )}
+          </div>
+          <button
+            type="button"
+            onClick={() => ragFileRef.current?.click()}
+            disabled={props.disabled || props.busy || props.ragUploading}
+            className="min-h-10 rounded-lg border border-border/60 px-3 text-xs font-medium hover:bg-muted disabled:opacity-50"
+          >
+            {props.ragDocument ? "Replace PDF" : "Choose PDF"}
+          </button>
+          {props.ragDocument && (
+            <button
+              type="button"
+              onClick={props.onClearRagDocument}
+              disabled={props.disabled || props.busy || props.ragUploading}
+              aria-label={`Remove ${props.ragDocument.name}`}
+              className="min-h-10 rounded-lg px-3 text-xs text-muted-foreground hover:bg-muted disabled:opacity-50"
+            >
+              Remove
+            </button>
+          )}
+          <input
+            ref={ragFileRef}
+            type="file"
+            accept=".pdf,application/pdf"
+            className="hidden"
+            onChange={(event) => {
+              if (event.target.files)
+                props.onRagUpload(Array.from(event.target.files));
+              event.currentTarget.value = "";
+            }}
+          />
+        </div>
+      )}
+      {Boolean(!props.ragEnabled && (props.attachments.length || props.uploading)) && (
         <div className="flex flex-wrap gap-2 px-3 pt-3">
           {props.attachments.map((file) => (
             <div
@@ -118,8 +245,15 @@ export function ChatComposer(props: ChatComposerProps) {
           const files = Array.from(event.clipboardData.files);
           if (!files.length) return;
           event.preventDefault();
-          if (!props.disabled && !props.busy && !props.uploading)
-            props.onUpload(files);
+          if (
+            props.disabled ||
+            props.busy ||
+            props.uploading ||
+            props.ragUploading
+          )
+            return;
+          if (props.ragEnabled) props.onRagUpload(files);
+          else props.onUpload(files);
         }}
         onKeyDown={(event) => {
           if (
@@ -134,28 +268,32 @@ export function ChatComposer(props: ChatComposerProps) {
       />
       <div className="flex items-center justify-between gap-2 px-2 pb-2">
         <div className="flex min-w-0 items-center gap-1">
-          <button
-            type="button"
-            aria-label="Attach files"
-            title="Attach files"
-            onClick={() => fileRef.current?.click()}
-            disabled={props.disabled || props.busy || props.uploading}
-            className="grid size-7 shrink-0 place-items-center rounded-lg border border-border/60 text-muted-foreground hover:bg-muted disabled:opacity-50"
-          >
-            <Paperclip size={14} />
-          </button>
-          <input
-            ref={fileRef}
-            type="file"
-            multiple
-            accept="image/png,image/jpeg,image/gif,image/webp,text/plain,application/pdf"
-            className="hidden"
-            onChange={(event) => {
-              if (event.target.files)
-                props.onUpload(Array.from(event.target.files));
-              event.currentTarget.value = "";
-            }}
-          />
+          {!props.ragEnabled && (
+            <>
+              <button
+                type="button"
+                aria-label="Attach files"
+                title="Attach files"
+                onClick={() => fileRef.current?.click()}
+                disabled={props.disabled || props.busy || props.uploading}
+                className="grid size-7 shrink-0 place-items-center rounded-lg border border-border/60 text-muted-foreground hover:bg-muted disabled:opacity-50"
+              >
+                <Paperclip size={14} />
+              </button>
+              <input
+                ref={fileRef}
+                type="file"
+                multiple
+                accept="image/png,image/jpeg,image/gif,image/webp,text/plain,application/pdf"
+                className="hidden"
+                onChange={(event) => {
+                  if (event.target.files)
+                    props.onUpload(Array.from(event.target.files));
+                  event.currentTarget.value = "";
+                }}
+              />
+            </>
+          )}
           <ModelPicker
             models={props.models}
             modelId={props.modelId}

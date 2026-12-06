@@ -12,7 +12,13 @@ import {
 } from "@/components/chat/chat-composer";
 import { ChatShell } from "@/components/chat/chat-shell";
 import { ChatTranscript } from "@/components/chat/chat-transcript";
-import { API_BASE, api, ApiError, resolveFileUrl } from "@/lib/api";
+import {
+  API_BASE,
+  api,
+  ApiError,
+  resolveCitationUrl,
+  resolveFileUrl,
+} from "@/lib/api";
 
 type Visibility = "private" | "public";
 type Chat = {
@@ -30,6 +36,16 @@ type Attachment = {
   size: number;
   url: string;
 };
+type DocumentStatus = {
+  id: string;
+  name: string;
+  status: "queued" | "indexing" | "ready" | "failed";
+  stage: string;
+  page: number | null;
+  totalPages: number | null;
+  error: string | null;
+  expiresAt: string;
+};
 type ArtifactDraft = {
   id?: string;
   kind: string;
@@ -45,7 +61,11 @@ const chatTransport = new DefaultChatTransport({
   credentials: "include",
   prepareSendMessagesRequest: ({ messages, body }) => ({
     api: `${API_BASE}/chats/${body?.chatId}/stream`,
-    body: { messages, modelId: body?.modelId },
+    body: {
+      messages,
+      modelId: body?.modelId,
+      ragDocumentId: body?.ragDocumentId,
+    },
   }),
 });
 const errorText = (error: unknown) =>
@@ -80,6 +100,10 @@ export default function Home() {
   const [editing, setEditing] = useState<string>();
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [uploading, setUploading] = useState(false);
+  const [ragEnabled, setRagEnabled] = useState(false);
+  const [ragDocument, setRagDocument] = useState<DocumentStatus | null>(null);
+  const [ragUploading, setRagUploading] = useState(false);
+  const [ragError, setRagError] = useState("");
   const [votes, setVotes] = useState<Record<string, Vote>>({});
   const [artifacts, setArtifacts] = useState<Artifact[]>([]);
   const [showArtifacts, setShowArtifacts] = useState(false);
@@ -89,7 +113,8 @@ export default function Home() {
   const transportId = useId();
   const chat = useChat({ id: transportId, transport: chatTransport });
   const busy = chat.status === "submitted" || chat.status === "streaming";
-  const locked = busy || preparing || opening || uploading || saving;
+  const locked =
+    busy || preparing || opening || uploading || ragUploading || saving;
 
   function applyWorkspace([history, catalog]: Awaited<
     ReturnType<typeof loadWorkspace>
@@ -127,6 +152,50 @@ export default function Home() {
     };
   }, []);
 
+  const ragDocumentId = ragDocument?.id;
+  const ragDocumentStatus = ragDocument?.status;
+  useEffect(() => {
+    const documentId = ragDocumentId ?? "";
+    if (
+      !ragEnabled ||
+      !documentId ||
+      ragDocumentStatus === "ready" ||
+      ragDocumentStatus === "failed"
+    )
+      return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const controller = new AbortController();
+    async function poll() {
+      try {
+        const status = await api<DocumentStatus>(
+          `/documents/${encodeURIComponent(documentId)}`,
+          { cache: "no-store", signal: controller.signal },
+        );
+        if (!active) return;
+        setRagDocument((current) =>
+          current?.id === status.id ? status : current,
+        );
+        if (status.status === "queued" || status.status === "indexing")
+          timer = setTimeout(() => void poll(), 1500);
+      } catch (failure) {
+        if (!active) return;
+        const message = `Could not check PDF processing status: ${errorText(failure)} Choose the PDF again to retry.`;
+        setRagDocument((current) =>
+          current && current.id === documentId
+            ? { ...current, status: "failed", error: message }
+            : current,
+        );
+      }
+    }
+    timer = setTimeout(() => void poll(), 500);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [ragEnabled, ragDocumentId, ragDocumentStatus]);
+
   function resetChat() {
     chat.setMessages([]);
     chat.clearError();
@@ -135,6 +204,10 @@ export default function Home() {
     setPrompt("");
     setEditing(undefined);
     setAttachments([]);
+    setRagEnabled(false);
+    setRagDocument(null);
+    setRagUploading(false);
+    setRagError("");
     setArtifacts([]);
     setShowArtifacts(false);
     setDraft(blankArtifact);
@@ -224,8 +297,18 @@ export default function Home() {
   }
 
   async function send(text = prompt) {
-    if ((!text.trim() && !attachments.length) || locked || !modelId) return;
-    const isFirstMessage = !chat.messages.some((message) => message.role === "user");
+    const ragDocumentId =
+      ragEnabled && ragDocument?.status === "ready" ? ragDocument.id : undefined;
+    if (
+      (!text.trim() && (ragEnabled || !attachments.length)) ||
+      locked ||
+      !modelId ||
+      (ragEnabled && !ragDocumentId)
+    )
+      return;
+    const isFirstMessage = !chat.messages.some(
+      (message) => message.role === "user",
+    );
     setPreparing(true);
     setError("");
     setNotice("");
@@ -246,18 +329,26 @@ export default function Home() {
           });
         }
       }
-      const files = attachments.map((file) => ({
-        type: "file" as const,
-        url: file.url,
-        mediaType: file.contentType,
-        filename: file.name,
-      }));
+      const files = ragEnabled
+        ? []
+        : attachments.map((file) => ({
+            type: "file" as const,
+            url: file.url,
+            mediaType: file.contentType,
+            filename: file.name,
+          }));
       setPrompt("");
       setAttachments([]);
       setEditing(undefined);
       const response = chat.sendMessage(
         { text, files, messageId: editing },
-        { body: { chatId: id, modelId } },
+        {
+          body: {
+            chatId: id,
+            modelId,
+            ...(ragDocumentId ? { ragDocumentId } : {}),
+          },
+        },
       );
       setPreparing(false);
       await response;
@@ -281,31 +372,40 @@ export default function Home() {
     setEditing(message.id);
     setPrompt(messageText(message));
     setAttachments(
-      message.parts.flatMap((part) => {
-        if (part.type !== "file") return [];
-        const url = resolveFileUrl(part.url);
-        return url
-          ? [
-              {
-                id: url,
-                url,
-                name: part.filename ?? "Attachment",
-                contentType: part.mediaType,
-                size: 0,
-              },
-            ]
-          : [];
-      }),
+      ragEnabled
+        ? []
+        : message.parts.flatMap((part) => {
+          if (part.type !== "file") return [];
+          const url = resolveFileUrl(part.url);
+          return url
+            ? [
+                {
+                  id: url,
+                  url,
+                  name: part.filename ?? "Attachment",
+                  contentType: part.mediaType,
+                  size: 0,
+                },
+              ]
+            : [];
+        }),
     );
   }
 
   async function regenerate(id?: string) {
-    if (locked || !activeId || !modelId) return;
+    const ragDocumentId =
+      ragEnabled && ragDocument?.status === "ready" ? ragDocument.id : undefined;
+    if (locked || !activeId || !modelId || (ragEnabled && !ragDocumentId))
+      return;
     setError("");
     try {
       await chat.regenerate({
         messageId: id,
-        body: { chatId: activeId, modelId },
+        body: {
+          chatId: activeId,
+          modelId,
+          ...(ragDocumentId ? { ragDocumentId } : {}),
+        },
       });
     } catch (error) {
       setError(errorText(error));
@@ -363,6 +463,31 @@ export default function Home() {
       setError(errorText(error));
     } finally {
       setUploading(false);
+    }
+  }
+
+  async function uploadRagDocument(files: File[]) {
+    if (locked || !files.length) return;
+    setRagDocument(null);
+    setRagError("");
+    if (files.length !== 1 || !files[0].name.toLowerCase().endsWith(".pdf")) {
+      setRagError("Choose one PDF file to use document chat.");
+      return;
+    }
+    setRagUploading(true);
+    try {
+      const form = new FormData();
+      form.append("file", files[0]);
+      setRagDocument(
+        await api<DocumentStatus>("/documents", {
+          method: "POST",
+          body: form,
+        }),
+      );
+    } catch (failure) {
+      setRagError(errorText(failure));
+    } finally {
+      setRagUploading(false);
     }
   }
 
@@ -517,6 +642,7 @@ export default function Home() {
           error={error || chat.error?.message}
           votes={votes}
           resolveFileUrl={resolveFileUrl}
+          resolveSourceUrl={resolveCitationUrl}
           onEdit={editMessage}
           onRegenerate={regenerate}
           onVote={vote}
@@ -560,6 +686,20 @@ export default function Home() {
               current.filter((item) => item.id !== id),
             )
           }
+          ragEnabled={ragEnabled}
+          onRagEnabledChange={(enabled) => {
+            setRagEnabled(enabled);
+            setRagDocument(null);
+            setRagError("");
+          }}
+          ragDocument={ragDocument}
+          ragUploading={ragUploading}
+          ragError={ragError}
+          onRagUpload={uploadRagDocument}
+          onClearRagDocument={() => {
+            setRagDocument(null);
+            setRagError("");
+          }}
         />
       </div>
     </ChatShell>
