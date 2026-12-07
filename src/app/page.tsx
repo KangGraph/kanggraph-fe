@@ -40,18 +40,8 @@ type DocumentConfig = {
   enabled: boolean;
   maxUploadBytes: number;
   maxPages: number;
-  ttlHours: number;
 };
-type DocumentStatus = {
-  id: string;
-  name: string;
-  status: "queued" | "indexing" | "ready" | "failed";
-  stage: string;
-  page: number | null;
-  totalPages: number | null;
-  error: string | null;
-  expiresAt: string;
-};
+type DocumentAttachment = { id: string; name: string };
 type ArtifactDraft = {
   id?: string;
   kind: string;
@@ -71,6 +61,7 @@ const chatTransport = new DefaultChatTransport({
       messages,
       modelId: body?.modelId,
       ragDocumentId: body?.ragDocumentId,
+      acceptProcessing: body?.acceptProcessing,
     },
   }),
 });
@@ -117,7 +108,8 @@ export default function Home() {
   const [ragEnabled, setRagEnabled] = useState(false);
   const [documentConfig, setDocumentConfig] = useState<DocumentConfig | null>(null);
   const [ragConsentAccepted, setRagConsentAccepted] = useState(false);
-  const [ragDocument, setRagDocument] = useState<DocumentStatus | null>(null);
+  const [ragDocument, setRagDocument] =
+    useState<DocumentAttachment | null>(null);
   const [ragUploading, setRagUploading] = useState(false);
   const [ragError, setRagError] = useState("");
   const [votes, setVotes] = useState<Record<string, Vote>>({});
@@ -171,50 +163,6 @@ export default function Home() {
       active = false;
     };
   }, []);
-
-  const ragDocumentId = ragDocument?.id;
-  const ragDocumentStatus = ragDocument?.status;
-  useEffect(() => {
-    const documentId = ragDocumentId ?? "";
-    if (
-      !ragEnabled ||
-      !documentId ||
-      ragDocumentStatus === "ready" ||
-      ragDocumentStatus === "failed"
-    )
-      return;
-    let active = true;
-    let timer: ReturnType<typeof setTimeout>;
-    const controller = new AbortController();
-    async function poll() {
-      try {
-        const status = await api<DocumentStatus>(
-          `/documents/${encodeURIComponent(documentId)}`,
-          { cache: "no-store", signal: controller.signal },
-        );
-        if (!active) return;
-        setRagDocument((current) =>
-          current?.id === status.id ? status : current,
-        );
-        if (status.status === "queued" || status.status === "indexing")
-          timer = setTimeout(() => void poll(), 1500);
-      } catch (failure) {
-        if (!active) return;
-        const message = `Could not check PDF processing status: ${errorText(failure)} Choose the PDF again to retry.`;
-        setRagDocument((current) =>
-          current && current.id === documentId
-            ? { ...current, status: "failed", error: message }
-            : current,
-        );
-      }
-    }
-    timer = setTimeout(() => void poll(), 500);
-    return () => {
-      active = false;
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [ragEnabled, ragDocumentId, ragDocumentStatus]);
 
   function resetChat() {
     chat.setMessages([]);
@@ -318,13 +266,12 @@ export default function Home() {
   }
 
   async function send(text = prompt) {
-    const ragDocumentId =
-      ragEnabled && ragDocument?.status === "ready" ? ragDocument.id : undefined;
+    const ragDocumentId = ragEnabled ? ragDocument?.id : undefined;
     if (
       (!text.trim() && (ragEnabled || !attachments.length)) ||
       locked ||
       !modelId ||
-      (ragEnabled && !ragDocumentId)
+      (ragEnabled && (!ragDocumentId || !ragConsentAccepted))
     )
       return;
     const isFirstMessage = !chat.messages.some(
@@ -367,7 +314,9 @@ export default function Home() {
           body: {
             chatId: id,
             modelId,
-            ...(ragDocumentId ? { ragDocumentId } : {}),
+            ...(ragDocumentId
+              ? { ragDocumentId, acceptProcessing: true }
+              : {}),
           },
         },
       );
@@ -414,9 +363,13 @@ export default function Home() {
   }
 
   async function regenerate(id?: string) {
-    const ragDocumentId =
-      ragEnabled && ragDocument?.status === "ready" ? ragDocument.id : undefined;
-    if (locked || !activeId || !modelId || (ragEnabled && !ragDocumentId))
+    const ragDocumentId = ragEnabled ? ragDocument?.id : undefined;
+    if (
+      locked ||
+      !activeId ||
+      !modelId ||
+      (ragEnabled && (!ragDocumentId || !ragConsentAccepted))
+    )
       return;
     setError("");
     try {
@@ -425,7 +378,9 @@ export default function Home() {
         body: {
           chatId: activeId,
           modelId,
-          ...(ragDocumentId ? { ragDocumentId } : {}),
+          ...(ragDocumentId
+            ? { ragDocumentId, acceptProcessing: true }
+            : {}),
         },
       });
     } catch (error) {
@@ -508,7 +463,6 @@ export default function Home() {
       setRagError(`This PDF exceeds the ${maxUploadMiB} MiB upload limit.`);
       return;
     }
-    setRagDocument(null);
     setRagError("");
     setRagUploading(true);
     try {
@@ -516,7 +470,7 @@ export default function Home() {
       form.append("file", files[0]);
       form.append("acceptProcessing", "true");
       setRagDocument(
-        await api<DocumentStatus>("/documents", {
+        await api<DocumentAttachment>("/documents", {
           method: "POST",
           body: form,
         }),
@@ -525,7 +479,6 @@ export default function Home() {
       setRagError(errorText(failure));
     } finally {
       setRagUploading(false);
-      setRagConsentAccepted(false);
     }
   }
 
@@ -682,6 +635,9 @@ export default function Home() {
           key={activeId}
           messages={chat.messages}
           status={chat.status}
+          pendingLabel={
+            ragEnabled ? "Reading the PDF and preparing an answer…" : undefined
+          }
           error={error || chat.error?.message}
           votes={votes}
           resolveFileUrl={resolveFileUrl}
@@ -733,7 +689,6 @@ export default function Home() {
           onRagEnabledChange={(enabled) => {
             setRagEnabled(enabled);
             setRagConsentAccepted(false);
-            setRagDocument(null);
             setRagError("");
           }}
           documentConfig={documentConfig}

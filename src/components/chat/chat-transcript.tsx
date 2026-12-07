@@ -18,6 +18,7 @@ import remarkGfm from "remark-gfm";
 export type ChatTranscriptProps = {
   messages: UIMessage[];
   status: "submitted" | "streaming" | "ready" | "error";
+  pendingLabel?: string;
   error?: string;
   readOnly?: boolean;
   votes?: Record<string, "up" | "down">;
@@ -32,6 +33,7 @@ export type ChatTranscriptProps = {
 export function ChatTranscript({
   messages,
   status,
+  pendingLabel,
   error,
   readOnly = false,
   votes = {},
@@ -196,18 +198,18 @@ export function ChatTranscript({
                         );
                       if (part.type === "source-url") {
                         const url = resolveSourceUrl?.(part.url);
-                        if (!url) return null;
-                        const title = part.title?.trim() || "Document source";
+                        const page = url?.match(/#page=([1-9]\d{0,5})$/)?.[1];
+                        if (!url || !page) return null;
                         return (
                           <a
                             key={i}
                             href={url}
                             target="_blank"
                             rel="noreferrer"
-                            aria-label={`Open ${title} in a new tab`}
+                            aria-label={`Open PDF page ${page} in a new tab`}
                             className="inline-flex max-w-full rounded-full border bg-card px-2.5 py-1 text-xs font-medium underline-offset-2 hover:underline"
                           >
-                            {title}
+                            Page {page}
                           </a>
                         );
                       }
@@ -301,7 +303,7 @@ export function ChatTranscript({
             })}
             {status === "submitted" && (
               <div className="animate-pulse text-sm text-muted-foreground">
-                Thinking…
+                {pendingLabel ?? "Thinking…"}
               </div>
             )}
           </div>
