@@ -36,6 +36,14 @@ export type ChatComposerProps = {
   onRemoveAttachment: (id: string) => void;
   ragEnabled: boolean;
   onRagEnabledChange: (enabled: boolean) => void;
+  documentConfig: {
+    enabled: boolean;
+    maxUploadBytes: number;
+    maxPages: number;
+    ttlHours: number;
+  } | null;
+  ragConsentAccepted: boolean;
+  onRagConsentChange: (accepted: boolean) => void;
   ragDocument: {
     name: string;
     status: "queued" | "indexing" | "ready" | "failed";
@@ -52,6 +60,9 @@ export type ChatComposerProps = {
 export function ChatComposer(props: ChatComposerProps) {
   const fileRef = useRef<HTMLInputElement>(null);
   const ragFileRef = useRef<HTMLInputElement>(null);
+  const uploadLimit = props.documentConfig?.enabled
+    ? `${(props.documentConfig.maxUploadBytes / 1_048_576).toLocaleString(undefined, { maximumFractionDigits: 2 })} MiB and ${props.documentConfig.maxPages} pages`
+    : "";
   const ragStatusError =
     props.ragError ||
     (props.ragDocument?.status === "failed"
@@ -60,7 +71,9 @@ export function ChatComposer(props: ChatComposerProps) {
   const ragStatus = props.ragUploading
     ? "Uploading PDF…"
     : !props.ragDocument
-      ? "Choose one PDF to ask questions about it."
+      ? props.ragConsentAccepted
+        ? `Choose one PDF (${uploadLimit} max).`
+        : "Read the notice and consent before choosing a PDF."
       : props.ragDocument.status === "queued"
         ? "PDF received. Waiting to process it…"
         : props.ragDocument.status === "indexing"
@@ -100,10 +113,14 @@ export function ChatComposer(props: ChatComposerProps) {
             className="text-xs text-muted-foreground"
           >
             {props.ragEnabled
-              ? "Ask questions using one PDF only."
-              : props.attachments.length || props.uploading
-                ? "Remove regular attachments before enabling document mode."
-                : "Off by default; normal chat and file uploads stay unchanged."}
+              ? `Document chat is on. Up to ${uploadLimit}.`
+              : !props.documentConfig
+                ? "Document chat status is unavailable. Regular chat and file uploads stay available."
+                : !props.documentConfig.enabled
+                  ? "Document chat is unavailable. Regular chat and file uploads stay available."
+                  : props.attachments.length || props.uploading
+                    ? "Remove regular attachments before enabling document chat."
+                    : `Off by default. One PDF, up to ${uploadLimit}. Regular chat and file uploads stay unchanged.`}
           </p>
         </div>
         <input
@@ -116,6 +133,7 @@ export function ChatComposer(props: ChatComposerProps) {
             props.disabled ||
             props.busy ||
             props.ragUploading ||
+            !props.documentConfig?.enabled ||
             (!props.ragEnabled &&
               Boolean(props.attachments.length || props.uploading))
           }
@@ -124,60 +142,119 @@ export function ChatComposer(props: ChatComposerProps) {
         />
       </div>
       {props.ragEnabled && (
-        <div className="flex flex-wrap items-center gap-2 border-b border-border/50 px-3 py-2.5">
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-xs font-medium">
-              {props.ragDocument?.name ?? "No PDF selected"}
-            </p>
-            <p
-              role={ragStatusError ? "alert" : "status"}
-              aria-live={ragStatusError ? "assertive" : "polite"}
-              className={`text-xs ${ragStatusError ? "text-destructive" : "text-muted-foreground"}`}
+        <div className="flex flex-col gap-2 border-b border-border/50 px-3 py-3">
+          <section aria-labelledby="document-rag-notice-heading">
+            <h2
+              id="document-rag-notice-heading"
+              className="text-xs font-medium"
             >
-              {ragStatusError || ragStatus}
+              Document processing and retention
+            </h2>
+            <p
+              id="document-rag-notice"
+              className="mt-1 text-xs leading-relaxed text-muted-foreground"
+            >
+              PDFs are sent to LlamaParse. Relevant text and your questions are
+              sent via Kiyara to GLM 5.3 Flash. KangGraph retains the stored
+              source, index, and crops for {props.documentConfig?.ttlHours} hours
+              after upload, then cleans them up asynchronously. Remove only
+              deselects the PDF from this chat; it does not delete stored data
+              immediately. LlamaParse’s current docs say uploaded source files
+              are kept for 48 hours (
+              <a
+                href="https://developers.llamaindex.ai/llamaparse/general/data_retention/"
+                target="_blank"
+                rel="noreferrer"
+                className="underline underline-offset-2"
+              >
+                LlamaParse retention details
+              </a>
+              ). Kiyara and GLM may have separate retention policies; KangGraph’s
+              timer does not control provider copies. Do not upload sensitive
+              material.
             </p>
-            {props.ragDocument?.status === "indexing" &&
-              props.ragDocument.page !== null &&
-              props.ragDocument.totalPages !== null &&
-              props.ragDocument.totalPages > 0 && (
-                <progress
-                  aria-label="PDF processing progress"
-                  value={props.ragDocument.page}
-                  max={props.ragDocument.totalPages}
-                  className="mt-1 block h-1 w-full"
-                />
-              )}
-          </div>
-          <button
-            type="button"
-            onClick={() => ragFileRef.current?.click()}
-            disabled={props.disabled || props.busy || props.ragUploading}
-            className="min-h-10 rounded-lg border border-border/60 px-3 text-xs font-medium hover:bg-muted disabled:opacity-50"
+          </section>
+          <label
+            htmlFor="document-rag-consent"
+            className="flex items-start gap-2 text-xs"
           >
-            {props.ragDocument ? "Replace PDF" : "Choose PDF"}
-          </button>
-          {props.ragDocument && (
+            <input
+              id="document-rag-consent"
+              type="checkbox"
+              checked={props.ragConsentAccepted}
+              onChange={(event) =>
+                props.onRagConsentChange(event.currentTarget.checked)
+              }
+              disabled={props.disabled || props.busy || props.ragUploading}
+              aria-describedby="document-rag-notice"
+              className="mt-0.5 size-4 shrink-0 accent-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
+            />
+            <span>
+              I consent to processing PDFs I select for document chat and sending
+              relevant text and my questions to these services.
+            </span>
+          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-xs font-medium">
+                {props.ragDocument?.name ?? "No PDF selected"}
+              </p>
+              <p
+                role={ragStatusError ? "alert" : "status"}
+                aria-live={ragStatusError ? "assertive" : "polite"}
+                className={`text-xs ${ragStatusError ? "text-destructive" : "text-muted-foreground"}`}
+              >
+                {ragStatusError || ragStatus}
+              </p>
+              {props.ragDocument?.status === "indexing" &&
+                props.ragDocument.page !== null &&
+                props.ragDocument.totalPages !== null &&
+                props.ragDocument.totalPages > 0 && (
+                  <progress
+                    aria-label="PDF processing progress"
+                    value={props.ragDocument.page}
+                    max={props.ragDocument.totalPages}
+                    className="mt-1 block h-1 w-full"
+                  />
+                )}
+            </div>
             <button
               type="button"
-              onClick={props.onClearRagDocument}
-              disabled={props.disabled || props.busy || props.ragUploading}
-              aria-label={`Remove ${props.ragDocument.name}`}
-              className="min-h-10 rounded-lg px-3 text-xs text-muted-foreground hover:bg-muted disabled:opacity-50"
+              onClick={() => ragFileRef.current?.click()}
+              disabled={
+                props.disabled ||
+                props.busy ||
+                props.ragUploading ||
+                !props.ragConsentAccepted
+              }
+              className="min-h-10 rounded-lg border border-border/60 px-3 text-xs font-medium hover:bg-muted disabled:opacity-50"
             >
-              Remove
+              {props.ragDocument ? "Replace PDF" : "Choose PDF"}
             </button>
-          )}
-          <input
-            ref={ragFileRef}
-            type="file"
-            accept=".pdf,application/pdf"
-            className="hidden"
-            onChange={(event) => {
-              if (event.target.files)
-                props.onRagUpload(Array.from(event.target.files));
-              event.currentTarget.value = "";
-            }}
-          />
+            {props.ragDocument && (
+              <button
+                type="button"
+                onClick={props.onClearRagDocument}
+                disabled={props.disabled || props.busy || props.ragUploading}
+                aria-label={`Remove ${props.ragDocument.name} from this chat`}
+                className="min-h-10 rounded-lg px-3 text-xs text-muted-foreground hover:bg-muted disabled:opacity-50"
+              >
+                Remove from chat
+              </button>
+            )}
+            <input
+              ref={ragFileRef}
+              type="file"
+              accept=".pdf,application/pdf"
+              className="hidden"
+              disabled={!props.ragConsentAccepted}
+              onChange={(event) => {
+                if (event.target.files)
+                  props.onRagUpload(Array.from(event.target.files));
+                event.currentTarget.value = "";
+              }}
+            />
+          </div>
         </div>
       )}
       {Boolean(!props.ragEnabled && (props.attachments.length || props.uploading)) && (
