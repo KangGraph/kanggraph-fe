@@ -14,6 +14,25 @@ export function resolveFileUrl(url: string): string | null {
   return /^\/api\/v1\/files\/[0-9a-f-]{36}$/.test(url) ? url : null;
 }
 
+const citationPath =
+  /^\/api\/v1\/documents\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/citations\/[a-z0-9_-]{1,128}\/crop$/i;
+
+export function resolveCitationUrl(url: string): string | null {
+  if (citationPath.test(url)) return url;
+  if (typeof window === "undefined") return null;
+  try {
+    const target = new URL(url);
+    return target.origin === window.location.origin &&
+      citationPath.test(target.pathname) &&
+      !target.search &&
+      !target.hash
+      ? target.pathname
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
     ...init,

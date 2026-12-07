@@ -25,6 +25,7 @@ export type ChatTranscriptProps = {
   onRegenerate?: (id?: string) => void;
   onVote?: (id: string, vote: "up" | "down") => void;
   resolveFileUrl?: (url: string) => string | null;
+  resolveSourceUrl?: (url: string) => string | null;
   children?: ReactNode;
 };
 
@@ -38,6 +39,7 @@ export function ChatTranscript({
   onRegenerate,
   onVote,
   resolveFileUrl,
+  resolveSourceUrl,
   children,
 }: ChatTranscriptProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -192,6 +194,23 @@ export function ChatTranscript({
                             </pre>
                           </details>
                         );
+                      if (part.type === "source-url") {
+                        const url = resolveSourceUrl?.(part.url);
+                        if (!url) return null;
+                        const title = part.title?.trim() || "Document source";
+                        return (
+                          <a
+                            key={i}
+                            href={url}
+                            target="_blank"
+                            rel="noreferrer"
+                            aria-label={`Open ${title} in a new tab`}
+                            className="inline-flex max-w-full rounded-full border bg-card px-2.5 py-1 text-xs font-medium underline-offset-2 hover:underline"
+                          >
+                            {title}
+                          </a>
+                        );
+                      }
                       if (part.type === "file") {
                         const url = resolveFileUrl?.(part.url);
                         return (
