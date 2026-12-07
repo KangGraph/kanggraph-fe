@@ -15,18 +15,18 @@ export function resolveFileUrl(url: string): string | null {
 }
 
 const citationPath =
-  /^\/api\/v1\/documents\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/citations\/[a-z0-9_-]{1,128}\/crop$/i;
+  /^\/api\/v1\/files\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}#page=([1-9]\d{0,5})$/;
 
 export function resolveCitationUrl(url: string): string | null {
   if (citationPath.test(url)) return url;
   if (typeof window === "undefined") return null;
   try {
     const target = new URL(url);
+    const path = `${target.pathname}${target.hash}`;
     return target.origin === window.location.origin &&
-      citationPath.test(target.pathname) &&
       !target.search &&
-      !target.hash
-      ? target.pathname
+      citationPath.test(path)
+      ? path
       : null;
   } catch {
     return null;

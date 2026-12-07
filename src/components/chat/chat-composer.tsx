@@ -40,17 +40,10 @@ export type ChatComposerProps = {
     enabled: boolean;
     maxUploadBytes: number;
     maxPages: number;
-    ttlHours: number;
   } | null;
   ragConsentAccepted: boolean;
   onRagConsentChange: (accepted: boolean) => void;
-  ragDocument: {
-    name: string;
-    status: "queued" | "indexing" | "ready" | "failed";
-    page: number | null;
-    totalPages: number | null;
-    error: string | null;
-  } | null;
+  ragDocument: { name: string } | null;
   ragUploading: boolean;
   ragError: string;
   onRagUpload: (files: File[]) => void;
@@ -63,33 +56,21 @@ export function ChatComposer(props: ChatComposerProps) {
   const uploadLimit = props.documentConfig?.enabled
     ? `${(props.documentConfig.maxUploadBytes / 1_048_576).toLocaleString(undefined, { maximumFractionDigits: 2 })} MiB and ${props.documentConfig.maxPages} pages`
     : "";
-  const ragStatusError =
-    props.ragError ||
-    (props.ragDocument?.status === "failed"
-      ? props.ragDocument.error || "Could not process this PDF. Choose another PDF to try again."
-      : "");
+  const ragStatusError = props.ragError;
   const ragStatus = props.ragUploading
-    ? "Uploading PDF…"
+    ? "Saving PDF…"
     : !props.ragDocument
       ? props.ragConsentAccepted
         ? `Choose one PDF (${uploadLimit} max).`
         : "Read the notice and consent before choosing a PDF."
-      : props.ragDocument.status === "queued"
-        ? "PDF received. Waiting to process it…"
-        : props.ragDocument.status === "indexing"
-          ? props.ragDocument.page !== null &&
-            props.ragDocument.totalPages !== null &&
-            props.ragDocument.totalPages > 0
-            ? `Processing page ${props.ragDocument.page} of ${props.ragDocument.totalPages}.`
-            : "Processing your PDF. This can take a little while."
-          : "Ready to answer questions from this PDF.";
+      : "Ready to answer questions from this PDF.";
   const canSend = Boolean(
     (props.value.trim() || (!props.ragEnabled && props.attachments.length)) &&
     props.modelId &&
     !props.disabled &&
     !props.uploading &&
     !props.ragUploading &&
-    (!props.ragEnabled || props.ragDocument?.status === "ready"),
+    (!props.ragEnabled || (props.ragDocument && props.ragConsentAccepted)),
   );
 
   return (
@@ -148,30 +129,14 @@ export function ChatComposer(props: ChatComposerProps) {
               id="document-rag-notice-heading"
               className="text-xs font-medium"
             >
-              Document processing and retention
+              Before using document chat
             </h2>
             <p
               id="document-rag-notice"
               className="mt-1 text-xs leading-relaxed text-muted-foreground"
             >
-              PDFs are sent to LlamaParse. Relevant text and your questions are
-              sent via Kiyara to GLM 5.3 Flash. KangGraph retains the stored
-              source, index, and crops for {props.documentConfig?.ttlHours} hours
-              after upload, then cleans them up asynchronously. Remove only
-              deselects the PDF from this chat; it does not delete stored data
-              immediately. LlamaParse’s current docs say uploaded source files
-              are kept for 48 hours (
-              <a
-                href="https://developers.llamaindex.ai/llamaparse/general/data_retention/"
-                target="_blank"
-                rel="noreferrer"
-                className="underline underline-offset-2"
-              >
-                LlamaParse retention details
-              </a>
-              ). Kiyara and GLM may have separate retention policies; KangGraph’s
-              timer does not control provider copies. Do not upload sensitive
-              material.
+              PDFs are sent to LlamaParse; relevant excerpts and your questions
+              go to the answer provider. Use only non-sensitive PDFs.
             </p>
           </section>
           <label
@@ -189,10 +154,7 @@ export function ChatComposer(props: ChatComposerProps) {
               aria-describedby="document-rag-notice"
               className="mt-0.5 size-4 shrink-0 accent-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
             />
-            <span>
-              I consent to processing PDFs I select for document chat and sending
-              relevant text and my questions to these services.
-            </span>
+            <span>I agree to send this PDF and my questions for processing.</span>
           </label>
           <div className="flex flex-wrap items-center gap-2">
             <div className="min-w-0 flex-1">
@@ -206,17 +168,6 @@ export function ChatComposer(props: ChatComposerProps) {
               >
                 {ragStatusError || ragStatus}
               </p>
-              {props.ragDocument?.status === "indexing" &&
-                props.ragDocument.page !== null &&
-                props.ragDocument.totalPages !== null &&
-                props.ragDocument.totalPages > 0 && (
-                  <progress
-                    aria-label="PDF processing progress"
-                    value={props.ragDocument.page}
-                    max={props.ragDocument.totalPages}
-                    className="mt-1 block h-1 w-full"
-                  />
-                )}
             </div>
             <button
               type="button"
