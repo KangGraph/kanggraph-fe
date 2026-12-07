@@ -36,6 +36,12 @@ type Attachment = {
   size: number;
   url: string;
 };
+type DocumentConfig = {
+  enabled: boolean;
+  maxUploadBytes: number;
+  maxPages: number;
+  ttlHours: number;
+};
 type DocumentStatus = {
   id: string;
   name: string;
@@ -82,6 +88,14 @@ async function loadWorkspace() {
   ]);
 }
 
+async function loadDocumentConfig() {
+  try {
+    return await api<DocumentConfig>("/documents/config");
+  } catch {
+    return null;
+  }
+}
+
 export default function Home() {
   const [user, setUser] = useState<{ email: string } | null>(null);
   const [loading, setLoading] = useState(true);
@@ -101,6 +115,8 @@ export default function Home() {
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [uploading, setUploading] = useState(false);
   const [ragEnabled, setRagEnabled] = useState(false);
+  const [documentConfig, setDocumentConfig] = useState<DocumentConfig | null>(null);
+  const [ragConsentAccepted, setRagConsentAccepted] = useState(false);
   const [ragDocument, setRagDocument] = useState<DocumentStatus | null>(null);
   const [ragUploading, setRagUploading] = useState(false);
   const [ragError, setRagError] = useState("");
@@ -135,9 +151,13 @@ export default function Home() {
     async function init() {
       try {
         const session = await api<{ user: { email: string } }>("/auth/session");
-        const workspace = await loadWorkspace();
+        const [workspace, config] = await Promise.all([
+          loadWorkspace(),
+          loadDocumentConfig(),
+        ]);
         if (!active) return;
         setUser(session.user);
+        setDocumentConfig(config);
         applyWorkspace(workspace);
       } catch (error) {
         if (active && !(error instanceof ApiError && error.status === 401))
@@ -205,6 +225,7 @@ export default function Home() {
     setEditing(undefined);
     setAttachments([]);
     setRagEnabled(false);
+    setRagConsentAccepted(false);
     setRagDocument(null);
     setRagUploading(false);
     setRagError("");
@@ -468,16 +489,32 @@ export default function Home() {
 
   async function uploadRagDocument(files: File[]) {
     if (locked || !files.length) return;
-    setRagDocument(null);
-    setRagError("");
+    if (!documentConfig?.enabled) {
+      setRagError("Document chat is unavailable. Regular chat and file uploads still work.");
+      return;
+    }
+    if (!ragConsentAccepted) {
+      setRagError("Consent to document processing before uploading a PDF.");
+      return;
+    }
     if (files.length !== 1 || !files[0].name.toLowerCase().endsWith(".pdf")) {
       setRagError("Choose one PDF file to use document chat.");
       return;
     }
+    if (files[0].size > documentConfig.maxUploadBytes) {
+      const maxUploadMiB = (
+        documentConfig.maxUploadBytes / 1_048_576
+      ).toLocaleString(undefined, { maximumFractionDigits: 2 });
+      setRagError(`This PDF exceeds the ${maxUploadMiB} MiB upload limit.`);
+      return;
+    }
+    setRagDocument(null);
+    setRagError("");
     setRagUploading(true);
     try {
       const form = new FormData();
       form.append("file", files[0]);
+      form.append("acceptProcessing", "true");
       setRagDocument(
         await api<DocumentStatus>("/documents", {
           method: "POST",
@@ -488,6 +525,7 @@ export default function Home() {
       setRagError(errorText(failure));
     } finally {
       setRagUploading(false);
+      setRagConsentAccepted(false);
     }
   }
 
@@ -551,8 +589,12 @@ export default function Home() {
           body: JSON.stringify({ email, password }),
         },
       );
-      const workspace = await loadWorkspace();
+      const [workspace, config] = await Promise.all([
+        loadWorkspace(),
+        loadDocumentConfig(),
+      ]);
       setUser(session.user);
+      setDocumentConfig(config);
       applyWorkspace(workspace);
     } catch (error) {
       setError(errorText(error));
@@ -569,6 +611,7 @@ export default function Home() {
       setChats([]);
       setVotes({});
       setUser(null);
+      setDocumentConfig(null);
       setRegister(false);
     } catch (error) {
       setError(errorText(error));
@@ -689,8 +732,15 @@ export default function Home() {
           ragEnabled={ragEnabled}
           onRagEnabledChange={(enabled) => {
             setRagEnabled(enabled);
+            setRagConsentAccepted(false);
             setRagDocument(null);
             setRagError("");
+          }}
+          documentConfig={documentConfig}
+          ragConsentAccepted={ragConsentAccepted}
+          onRagConsentChange={(accepted) => {
+            setRagConsentAccepted(accepted);
+            if (accepted) setRagError("");
           }}
           ragDocument={ragDocument}
           ragUploading={ragUploading}
@@ -698,6 +748,7 @@ export default function Home() {
           onRagUpload={uploadRagDocument}
           onClearRagDocument={() => {
             setRagDocument(null);
+            setRagConsentAccepted(false);
             setRagError("");
           }}
         />
