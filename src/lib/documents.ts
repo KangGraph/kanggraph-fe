@@ -1,11 +1,12 @@
 import { ApiError } from "@/lib/api";
 
 export type DocumentStatus = "queued" | "indexing" | "ready" | "failed";
-export type RetrievalStrategy = "kg" | "vector";
+export type RetrievalStrategy = "kg" | "vector" | "hybrid";
 
 export const retrievalStrategies: readonly RetrievalStrategy[] = [
   "kg",
   "vector",
+  "hybrid",
 ];
 
 export type DocumentConfig = {
@@ -33,8 +34,12 @@ export function documentStrategies(
   document: Pick<IndexedDocument, "readyStrategies">,
 ): RetrievalStrategy[] {
   if (!Array.isArray(document.readyStrategies)) return [];
-  return retrievalStrategies.filter((strategy) =>
-    document.readyStrategies.includes(strategy),
+  return retrievalStrategies.filter(
+    (strategy) =>
+      document.readyStrategies.includes(strategy) &&
+      (strategy !== "hybrid" ||
+        (document.readyStrategies.includes("kg") &&
+          document.readyStrategies.includes("vector"))),
   );
 }
 
