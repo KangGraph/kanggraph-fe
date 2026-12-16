@@ -65,8 +65,19 @@ type ChatMessage = UIMessage<
 >;
 
 const blankArtifact = { kind: "text", title: "Untitled", content: "" };
+const quotaMessage =
+  "Chat limit reached. Wait a few minutes and then try again.";
+const chatFetch: typeof fetch = async (input, init) => {
+  const response = await fetch(input, init);
+  if (response.status === 429) {
+    void response.body?.cancel();
+    throw new Error(quotaMessage);
+  }
+  return response;
+};
 const chatTransport = new DefaultChatTransport<ChatMessage>({
   credentials: "include",
+  fetch: chatFetch,
   prepareSendMessagesRequest: ({ messages, body }) => ({
     api: `${API_BASE}/chats/${body?.chatId}/stream`,
     body: {
@@ -79,7 +90,11 @@ const chatTransport = new DefaultChatTransport<ChatMessage>({
   }),
 });
 const errorText = (error: unknown) =>
-  error instanceof Error ? error.message : "Something went wrong. Try again.";
+  error instanceof ApiError && error.status === 429
+    ? quotaMessage
+    : error instanceof Error
+      ? error.message
+      : "Something went wrong. Try again.";
 const messageText = (message: UIMessage) =>
   message.parts
     .flatMap((part) => (part.type === "text" ? [part.text] : []))
