@@ -12,9 +12,12 @@ import Image from "next/image";
 import { useRef, useState } from "react";
 import {
   documentFailureMessage,
+  documentStrategies,
   isDocumentExpired,
+  retrievalStrategies,
   type DocumentConfig,
   type IndexedDocument,
+  type RetrievalStrategy,
 } from "@/lib/documents";
 
 const documentStatusLabels: Record<IndexedDocument["status"], string> = {
@@ -80,6 +83,8 @@ export type ChatComposerProps = {
   ragDocumentsError: string;
   ragNow: number;
   ragDeletingId: string;
+  ragStrategy: RetrievalStrategy;
+  onRagStrategyChange: (strategy: RetrievalStrategy) => void;
   onRagRetry: () => void;
   onRagSelect: (id: string) => void;
   onRagDelete: (id: string) => void;
@@ -102,7 +107,7 @@ export function ChatComposer(props: ChatComposerProps) {
       ? `PDFs up to ${formatMiB(config.maxUploadBytes)} and ${config.maxPages} pages; ${config.maxActiveDocuments} active PDFs; ${config.maxUploadsPerDay} uploads per day; stored ${config.retentionHours} hours.`
       : "";
   const ragDescription = props.ragEnabled
-    ? "Document chat is on. Pick a ready PDF below."
+    ? "Document chat is on. Pick a ready PDF and strategy below."
     : !props.documentConfig
       ? "Document chat status is unavailable. Regular chat and file uploads stay available."
       : !props.documentConfig.enabled
@@ -110,6 +115,15 @@ export function ChatComposer(props: ChatComposerProps) {
         : props.attachments.length || props.uploading
           ? "Remove regular attachments before enabling document chat."
           : "Off by default. Regular chat and file uploads stay unchanged.";
+  const artifactReady = Boolean(
+    props.ragDocument &&
+      props.ragDocument.status === "ready" &&
+      !isDocumentExpired(props.ragDocument, props.ragNow),
+  );
+  const strategies = props.ragDocument
+    ? documentStrategies(props.ragDocument)
+    : [];
+  const strategyReady = artifactReady && strategies.includes(props.ragStrategy);
   const ragStatusError = props.ragError;
   const ragStatus = props.ragUploading
     ? "Uploading PDF…"
@@ -117,7 +131,13 @@ export function ChatComposer(props: ChatComposerProps) {
       ? props.ragConsentAccepted
         ? `Choose a PDF to upload, or select a ready PDF below (${uploadLimit} max).`
         : "Read the notice and consent before uploading or sending a PDF."
-      : "Ready to answer questions from this PDF.";
+      : !artifactReady
+        ? "This PDF is not ready yet. Wait for indexing or choose another PDF."
+        : !strategies.length
+          ? "This PDF has no ready retrieval strategy yet."
+          : !strategyReady
+            ? "Choose a ready retrieval strategy for this PDF."
+            : "Ready to answer questions from this PDF.";
   const canSend = Boolean(
     (props.value.trim() || (!props.ragEnabled && props.attachments.length)) &&
     props.modelId &&
@@ -126,7 +146,7 @@ export function ChatComposer(props: ChatComposerProps) {
     !props.ragUploading &&
     !props.ragDeletingId &&
     (!props.ragEnabled ||
-      (props.ragDocument?.status === "ready" && props.ragConsentAccepted)),
+      (strategyReady && props.ragConsentAccepted)),
   );
 
   return (
@@ -184,8 +204,11 @@ export function ChatComposer(props: ChatComposerProps) {
         />
       </div>
       {props.ragEnabled && (
-        <div className="flex flex-col gap-3 border-b border-border/50 px-3 py-3">
-          <section aria-labelledby="document-rag-notice-heading">
+        <div className="flex max-h-[min(34dvh,20rem)] flex-col gap-2.5 overflow-y-auto overscroll-contain border-b border-border/50 px-3 py-2.5">
+          <section
+            aria-labelledby="document-rag-notice-heading"
+            className="shrink-0"
+          >
             <h2
               id="document-rag-notice-heading"
               className="text-xs font-medium"
@@ -208,7 +231,7 @@ export function ChatComposer(props: ChatComposerProps) {
           </section>
           <label
             htmlFor="document-rag-consent"
-            className="flex items-start gap-2 text-xs"
+            className="flex shrink-0 items-start gap-2 text-xs"
           >
             <input
               id="document-rag-consent"
@@ -232,7 +255,7 @@ export function ChatComposer(props: ChatComposerProps) {
               questions to Cloudflare.
             </span>
           </label>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
             <div className="min-w-0 flex-1">
               <p
                 className="truncate text-xs font-medium"
@@ -292,6 +315,59 @@ export function ChatComposer(props: ChatComposerProps) {
               }}
             />
           </div>
+          <fieldset
+            disabled={
+              !artifactReady ||
+              props.disabled ||
+              props.busy ||
+              props.ragUploading ||
+              Boolean(props.ragDeletingId)
+            }
+            aria-describedby="document-rag-strategy-help"
+            className={`shrink-0 rounded-lg border border-border/50 px-2.5 py-2 ${!artifactReady ? "opacity-75" : ""}`}
+          >
+            <legend className="text-xs font-medium">
+              Retrieval strategy
+            </legend>
+            <div className="mt-1 flex flex-wrap gap-2">
+              {retrievalStrategies.map((strategy) => {
+                const available = strategies.includes(strategy);
+                return (
+                  <label
+                    key={strategy}
+                    className={`flex min-h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs ${props.ragStrategy === strategy && available ? "border-foreground/60 bg-muted/60" : "border-border/50"} ${available ? "cursor-pointer" : "cursor-not-allowed opacity-50"}`}
+                  >
+                    <input
+                      type="radio"
+                      name="document-rag-strategy"
+                      value={strategy}
+                      checked={props.ragStrategy === strategy && available}
+                      onChange={() => {
+                        if (available) props.onRagStrategyChange(strategy);
+                      }}
+                      disabled={!artifactReady || !available}
+                      className="size-3.5 accent-foreground"
+                    />
+                    <span>
+                      {strategy === "kg" ? "KG (default)" : "Vector"}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+            <p
+              id="document-rag-strategy-help"
+              className="mt-1 text-[11px] text-muted-foreground"
+            >
+              {!props.ragDocument
+                ? "Select a ready PDF to enable KG or vector retrieval."
+                : !artifactReady
+                  ? "Choose a strategy once this PDF is ready and unexpired."
+                  : !strategies.length
+                    ? "This PDF has no ready retrieval strategy."
+                    : "KG is the default. Only strategies ready for this PDF can run."}
+            </p>
+          </fieldset>
           <DocumentLibrary
             documents={props.ragDocuments}
             error={props.ragDocumentsError}
@@ -370,8 +446,8 @@ export function ChatComposer(props: ChatComposerProps) {
         onChange={(event) => props.onChange(event.target.value)}
         placeholder={props.editing ? "Edit your message…" : "Send a message..."}
         disabled={props.disabled}
-        rows={3}
-        className="block min-h-24 w-full resize-none bg-transparent px-4 pt-3.5 pb-1.5 text-[13px] leading-relaxed outline-none placeholder:text-muted-foreground/70"
+        rows={2}
+        className="block min-h-16 w-full resize-none bg-transparent px-4 pt-2.5 pb-1.5 text-[13px] leading-relaxed outline-none placeholder:text-muted-foreground/70 sm:min-h-20"
         onPaste={(event) => {
           const files = Array.from(event.clipboardData.files);
           if (!files.length) return;
@@ -512,7 +588,7 @@ function DocumentLibrary({
       ) : (
         <ul
           aria-label="Your PDFs"
-          className="mt-1.5 flex max-h-48 flex-col gap-1.5 overflow-y-auto pr-1"
+          className="mt-1.5 flex max-h-36 flex-col gap-1.5 overflow-y-auto pr-1"
         >
           {documents.map((document) => {
             const expired = isDocumentExpired(document, now);
@@ -741,6 +817,45 @@ const suggestions = [
   "What is the weather in San Francisco?",
 ];
 
+const pdfSuggestions = [
+  "Summarize this PDF",
+  "What are the key takeaways?",
+  "Explain the main concepts in this document",
+  "List the important facts and figures",
+];
+
+function SuggestionButtons({
+  items,
+  label,
+  onSuggest,
+  disabled,
+}: {
+  items: string[];
+  label: string;
+  onSuggest: (text: string) => void;
+  disabled: boolean;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label={label}
+      className="mb-2 flex gap-2 overflow-x-auto pb-1 sm:grid sm:grid-cols-2 sm:overflow-visible"
+    >
+      {items.map((item) => (
+        <button
+          key={item}
+          type="button"
+          disabled={disabled}
+          onClick={() => onSuggest(item)}
+          className="shrink-0 rounded-xl border border-border/50 bg-card/30 px-3.5 py-2.5 text-left text-xs text-muted-foreground transition-colors hover:bg-card hover:text-foreground disabled:opacity-50 sm:p-3.5 sm:text-[13px]"
+        >
+          {item}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function SuggestedActions({
   onSuggest,
   disabled,
@@ -749,17 +864,28 @@ export function SuggestedActions({
   disabled: boolean;
 }) {
   return (
-    <div className="mb-2 flex gap-2.5 overflow-x-auto pb-1 sm:grid sm:grid-cols-2 sm:overflow-visible">
-      {suggestions.map((item) => (
-        <button
-          key={item}
-          disabled={disabled}
-          onClick={() => onSuggest(item)}
-          className="shrink-0 rounded-xl border border-border/50 bg-card/30 px-4 py-3 text-left text-xs text-muted-foreground transition-colors hover:bg-card hover:text-foreground disabled:opacity-50 sm:p-4 sm:text-[13px]"
-        >
-          {item}
-        </button>
-      ))}
-    </div>
+    <SuggestionButtons
+      items={suggestions}
+      label="Suggested questions"
+      onSuggest={onSuggest}
+      disabled={disabled}
+    />
+  );
+}
+
+export function PdfSuggestedActions({
+  onSuggest,
+  disabled,
+}: {
+  onSuggest: (text: string) => void;
+  disabled: boolean;
+}) {
+  return (
+    <SuggestionButtons
+      items={pdfSuggestions}
+      label="Suggested PDF questions"
+      onSuggest={onSuggest}
+      disabled={disabled}
+    />
   );
 }

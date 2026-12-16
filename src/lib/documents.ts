@@ -1,6 +1,12 @@
 import { ApiError } from "@/lib/api";
 
 export type DocumentStatus = "queued" | "indexing" | "ready" | "failed";
+export type RetrievalStrategy = "kg" | "vector";
+
+export const retrievalStrategies: readonly RetrievalStrategy[] = [
+  "kg",
+  "vector",
+];
 
 export type DocumentConfig = {
   enabled: boolean;
@@ -20,7 +26,27 @@ export type IndexedDocument = {
   processedPages: number | null;
   totalPages: number | null;
   errorCode: string | null;
+  readyStrategies: RetrievalStrategy[];
 };
+
+export function documentStrategies(
+  document: Pick<IndexedDocument, "readyStrategies">,
+): RetrievalStrategy[] {
+  if (!Array.isArray(document.readyStrategies)) return [];
+  return retrievalStrategies.filter((strategy) =>
+    document.readyStrategies.includes(strategy),
+  );
+}
+
+export function effectiveDocumentStrategy(
+  document: Pick<IndexedDocument, "readyStrategies"> | null,
+  preferred: RetrievalStrategy,
+): RetrievalStrategy | null {
+  const strategies = document ? documentStrategies(document) : [];
+  if (!strategies.length) return null;
+  if (strategies.includes(preferred)) return preferred;
+  return strategies.includes("kg") ? "kg" : strategies[0]!;
+}
 
 export function isDocumentExpired(
   document: Pick<IndexedDocument, "expiresAt">,
