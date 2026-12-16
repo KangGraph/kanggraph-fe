@@ -12,6 +12,10 @@ const nextConfig: NextConfig = {
       },
     ];
   },
+  // Document RAG can take ~240s; leave margin over Next's 30s proxy default.
+  experimental: {
+    proxyTimeout: 300_000,
+  },
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {

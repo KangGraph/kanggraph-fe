@@ -178,9 +178,10 @@ export function parseRetrievalSources(data: unknown): ResolvedSource[] {
     if (!cropUrl) continue;
     const resolved = resolveCitationSource(cropUrl);
     if (!resolved || resolved.kind !== "crop") continue;
-    if (seen.has(resolved.cropUrl)) continue;
-    seen.add(resolved.cropUrl);
-    result.push(resolved);
+    if (seen.has(resolved.pdfUrl)) continue;
+    // The worker holds its render slot during generation. Preview crops only on final citations.
+    seen.add(resolved.pdfUrl);
+    result.push({ kind: "pdf", page: resolved.page, pdfUrl: resolved.pdfUrl });
   }
   return result;
 }
