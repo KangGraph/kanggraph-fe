@@ -5,15 +5,24 @@ import {
   Check,
   CloudSun,
   Copy,
+  FileText,
   Pencil,
   RotateCcw,
   ThumbsDown,
   ThumbsUp,
+  X,
 } from "lucide-react";
+import Image from "next/image";
 import type { ReactNode } from "react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import {
+  resolveCitationSource,
+  resolveFileUrl as defaultResolveFileUrl,
+  type ResolvedCropSource,
+  type ResolvedSource,
+} from "@/lib/api";
 
 export type ChatTranscriptProps = {
   messages: UIMessage[];
@@ -26,9 +35,92 @@ export type ChatTranscriptProps = {
   onRegenerate?: (id?: string) => void;
   onVote?: (id: string, vote: "up" | "down") => void;
   resolveFileUrl?: (url: string) => string | null;
-  resolveSourceUrl?: (url: string) => string | null;
+  resolveSourceUrl?: (url: string) => ResolvedSource | null;
+  streamingSources?: ResolvedSource[];
   children?: ReactNode;
 };
+
+function uniqueSources(sources: ResolvedSource[]) {
+  const seen = new Set<string>();
+  return sources.filter((source) => {
+    const key = source.kind === "crop" ? source.cropUrl : source.pdfUrl;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function SourceThumbnail({ src }: { src: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed)
+    return (
+      <span
+        aria-hidden="true"
+        className="grid h-16 w-12 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground"
+      >
+        <FileText size={16} />
+      </span>
+    );
+  return (
+    <Image
+      src={src}
+      alt=""
+      width={48}
+      height={64}
+      unoptimized
+      onError={() => setFailed(true)}
+      className="h-16 w-12 shrink-0 rounded-lg bg-muted object-cover"
+    />
+  );
+}
+
+function SourceStrip({
+  sources,
+  onOpen,
+}: {
+  sources: ResolvedSource[];
+  onOpen: (source: ResolvedCropSource) => void;
+}) {
+  if (!sources.length) return null;
+  return (
+    <div
+      role="group"
+      aria-label="Sources"
+      className="flex w-full flex-wrap items-center gap-2"
+    >
+      {sources.map((source, index) =>
+        source.kind === "crop" ? (
+          <button
+            key={`crop-${source.cropUrl}-${index}`}
+            type="button"
+            onClick={() => onOpen(source)}
+            aria-label={`Open source image preview for page ${source.page}`}
+            className="flex max-w-full items-center gap-2 rounded-xl border bg-card p-1.5 pr-3 text-left text-xs font-medium transition-colors hover:bg-muted"
+          >
+            <SourceThumbnail src={source.cropUrl} />
+            <span className="flex min-w-0 flex-col">
+              <span>Page {source.page}</span>
+              <span className="text-[11px] font-normal text-muted-foreground">
+                View source
+              </span>
+            </span>
+          </button>
+        ) : (
+          <a
+            key={`pdf-${source.pdfUrl}-${index}`}
+            href={source.pdfUrl}
+            target="_blank"
+            rel="noreferrer"
+            aria-label={`Open PDF page ${source.page} in a new tab`}
+            className="inline-flex max-w-full rounded-full border bg-card px-2.5 py-1 text-xs font-medium underline-offset-2 hover:underline"
+          >
+            Page {source.page}
+          </a>
+        ),
+      )}
+    </div>
+  );
+}
 
 export function ChatTranscript({
   messages,
@@ -42,12 +134,24 @@ export function ChatTranscript({
   onVote,
   resolveFileUrl,
   resolveSourceUrl,
+  streamingSources,
   children,
 }: ChatTranscriptProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const previewDialog = useRef<HTMLDialogElement>(null);
   const followBottom = useRef(true);
   const [showBottom, setShowBottom] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
+  const [preview, setPreview] = useState<ResolvedCropSource | null>(null);
+  const [previewError, setPreviewError] = useState(false);
+  const previewTitleId = useId();
+  const fileResolver = resolveFileUrl ?? defaultResolveFileUrl;
+  const sourceResolver = resolveSourceUrl ?? resolveCitationSource;
+  const openPreview = (source: ResolvedCropSource) => {
+    setPreviewError(false);
+    setPreview(source);
+    if (!previewDialog.current?.open) previewDialog.current?.showModal();
+  };
   useEffect(() => {
     const node = scrollRef.current;
     if (!node) return;
@@ -82,6 +186,21 @@ export function ChatTranscript({
                 .join("\n");
               const streaming =
                 status === "streaming" && index === messages.length - 1;
+              const persistedSources = uniqueSources(
+                message.parts.flatMap((part) => {
+                  if (part.type !== "source-url") return [];
+                  const source = sourceResolver(part.url);
+                  return source ? [source] : [];
+                }),
+              );
+              const showStreamingSources =
+                (streaming ||
+                  (status === "submitted" && index === messages.length - 1)) &&
+                !persistedSources.length &&
+                Boolean(streamingSources?.length);
+              const sources = showStreamingSources
+                ? uniqueSources(streamingSources ?? [])
+                : persistedSources;
               return (
                 <article
                   key={message.id}
@@ -90,7 +209,11 @@ export function ChatTranscript({
                   <div
                     className={`flex w-full min-w-0 flex-col gap-3 ${user ? "items-end" : "items-start"}`}
                   >
+                    {!user && sources.length > 0 && (
+                      <SourceStrip sources={sources} onOpen={openPreview} />
+                    )}
                     {message.parts.map((part, i) => {
+                      if (part.type === "source-url") return null;
                       if (part.type === "text" && part.text.trim())
                         return user ? (
                           <div
@@ -196,25 +319,8 @@ export function ChatTranscript({
                             </pre>
                           </details>
                         );
-                      if (part.type === "source-url") {
-                        const url = resolveSourceUrl?.(part.url);
-                        const page = url?.match(/#page=([1-9]\d{0,5})$/)?.[1];
-                        if (!url || !page) return null;
-                        return (
-                          <a
-                            key={i}
-                            href={url}
-                            target="_blank"
-                            rel="noreferrer"
-                            aria-label={`Open PDF page ${page} in a new tab`}
-                            className="inline-flex max-w-full rounded-full border bg-card px-2.5 py-1 text-xs font-medium underline-offset-2 hover:underline"
-                          >
-                            Page {page}
-                          </a>
-                        );
-                      }
                       if (part.type === "file") {
-                        const url = resolveFileUrl?.(part.url);
+                        const url = fileResolver(part.url);
                         return (
                           <div
                             key={i}
@@ -301,6 +407,16 @@ export function ChatTranscript({
                 </article>
               );
             })}
+            {status === "submitted" &&
+              messages.at(-1)?.role !== "assistant" &&
+              Boolean(streamingSources?.length) && (
+                <div className="flex w-full max-w-[95%] flex-col items-start gap-2">
+                  <SourceStrip
+                    sources={uniqueSources(streamingSources ?? [])}
+                    onOpen={openPreview}
+                  />
+                </div>
+              )}
             {status === "submitted" && (
               <div className="animate-pulse text-sm text-muted-foreground">
                 {pendingLabel ?? "Thinking…"}
@@ -338,6 +454,67 @@ export function ChatTranscript({
           <ArrowDown size={16} />
         </button>
       )}
+      <dialog
+        ref={previewDialog}
+        aria-labelledby={previewTitleId}
+        onClose={() => {
+          setPreview(null);
+          setPreviewError(false);
+        }}
+        onClick={(event) => {
+          if (event.target === event.currentTarget)
+            previewDialog.current?.close();
+        }}
+        className="fixed inset-0 m-auto max-h-[90dvh] w-[min(720px,calc(100%-2rem))] overflow-hidden rounded-xl border bg-card p-0 text-foreground shadow-xl backdrop:bg-black/45"
+      >
+        {preview && (
+          <div className="flex max-h-[90dvh] flex-col">
+            <header className="flex min-h-12 items-center justify-between gap-3 border-b px-4 py-2">
+              <h2 id={previewTitleId} className="text-sm font-semibold">
+                Page {preview.page}
+              </h2>
+              <button
+                type="button"
+                onClick={() => previewDialog.current?.close()}
+                aria-label="Close source preview"
+                className="grid size-8 place-items-center rounded-md hover:bg-muted"
+              >
+                <X size={16} />
+              </button>
+            </header>
+            <div className="min-h-0 flex-1 overflow-auto bg-muted/40 p-4">
+              {previewError ? (
+                <p role="alert" className="text-sm text-destructive">
+                  Could not load this page image. Open the original PDF below.
+                </p>
+              ) : (
+                <Image
+                  src={preview.cropUrl}
+                  alt={`Source image for PDF page ${preview.page}`}
+                  width={1200}
+                  height={1600}
+                  unoptimized
+                  onError={() => setPreviewError(true)}
+                  className="mx-auto h-auto max-h-[65dvh] w-auto max-w-full rounded-lg border bg-card object-contain"
+                />
+              )}
+            </div>
+            <footer className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-3 text-xs">
+              <span className="text-muted-foreground">
+                Page {preview.page} source image
+              </span>
+              <a
+                href={preview.pdfUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="font-medium underline underline-offset-2"
+              >
+                Open original PDF (page {preview.page})
+              </a>
+            </footer>
+          </div>
+        )}
+      </dialog>
     </section>
   );
 }

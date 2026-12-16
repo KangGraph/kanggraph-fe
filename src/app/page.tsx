@@ -8,6 +8,7 @@ import { ChatAuth } from "@/components/chat/chat-auth";
 import {
   ChatComposer,
   ChatGreeting,
+  PdfSuggestedActions,
   SuggestedActions,
 } from "@/components/chat/chat-composer";
 import { ChatShell } from "@/components/chat/chat-shell";
@@ -16,15 +17,21 @@ import {
   API_BASE,
   api,
   ApiError,
-  resolveCitationUrl,
+  parseRetrievalSources,
+  resolveCitationSource,
   resolveFileUrl,
+  type ResolvedSource,
+  type RetrievalSource,
 } from "@/lib/api";
 import {
   documentErrorMessage,
   documentFailureMessage,
+  documentStrategies,
+  effectiveDocumentStrategy,
   isDocumentExpired,
   type DocumentConfig,
   type IndexedDocument,
+  type RetrievalStrategy,
 } from "@/lib/documents";
 
 type Visibility = "private" | "public";
@@ -52,9 +59,13 @@ type ArtifactDraft = {
 type Artifact = ArtifactDraft & { id: string };
 type Version = { id: string; content: string; createdAt?: string };
 type Vote = "up" | "down";
+type ChatMessage = UIMessage<
+  unknown,
+  { retrieval: { sources: RetrievalSource[] } }
+>;
 
 const blankArtifact = { kind: "text", title: "Untitled", content: "" };
-const chatTransport = new DefaultChatTransport({
+const chatTransport = new DefaultChatTransport<ChatMessage>({
   credentials: "include",
   prepareSendMessagesRequest: ({ messages, body }) => ({
     api: `${API_BASE}/chats/${body?.chatId}/stream`,
@@ -62,6 +73,7 @@ const chatTransport = new DefaultChatTransport({
       messages,
       modelId: body?.modelId,
       ragDocumentId: body?.ragDocumentId,
+      ragStrategy: body?.ragStrategy,
       acceptProcessing: body?.acceptProcessing,
     },
   }),
@@ -129,6 +141,8 @@ export default function Home() {
   const [ragConsentAccepted, setRagConsentAccepted] = useState(false);
   const [ragUploading, setRagUploading] = useState(false);
   const [ragError, setRagError] = useState("");
+  const [ragStrategy, setRagStrategy] = useState<RetrievalStrategy>("kg");
+  const [streamingSources, setStreamingSources] = useState<ResolvedSource[]>([]);
   const [now, setNow] = useState(0);
   const [votes, setVotes] = useState<Record<string, Vote>>({});
   const [artifacts, setArtifacts] = useState<Artifact[]>([]);
@@ -137,7 +151,16 @@ export default function Home() {
   const [versions, setVersions] = useState<Version[]>([]);
   const [saving, setSaving] = useState(false);
   const transportId = useId();
-  const chat = useChat({ id: transportId, transport: chatTransport });
+  const chat = useChat<ChatMessage>({
+    id: transportId,
+    transport: chatTransport,
+    onData: (part) => {
+      if (part.type === "data-retrieval")
+        setStreamingSources(parseRetrievalSources(part.data));
+    },
+    onFinish: () => setStreamingSources([]),
+    onError: () => setStreamingSources([]),
+  });
   const busy = chat.status === "submitted" || chat.status === "streaming";
   const locked =
     busy ||
@@ -165,6 +188,16 @@ export default function Home() {
     !isDocumentExpired(selectedDocument, now)
       ? selectedDocument
       : null;
+  const readyStrategies = readySelectedDocument
+    ? documentStrategies(readySelectedDocument)
+    : [];
+  const activeRagStrategy = effectiveDocumentStrategy(
+    readySelectedDocument,
+    ragStrategy,
+  );
+  const ragReady = Boolean(
+    ragEnabled && readySelectedDocument && activeRagStrategy,
+  );
   const hasPendingDocuments = (documents ?? []).some(
     (document) =>
       document.status === "queued" || document.status === "indexing",
@@ -270,6 +303,8 @@ export default function Home() {
     setAutoSelectDocumentId("");
     setRagUploading(false);
     setRagError("");
+    setRagStrategy("kg");
+    setStreamingSources([]);
     setArtifacts([]);
     setShowArtifacts(false);
     setDraft(blankArtifact);
@@ -283,7 +318,7 @@ export default function Home() {
     setOpening(true);
     try {
       const [saved, savedArtifacts] = await Promise.all([
-        api<{ chat: Chat; messages: UIMessage[] }>(`/chats/${id}`),
+        api<{ chat: Chat; messages: ChatMessage[] }>(`/chats/${id}`),
         api<{ artifacts: Artifact[] }>(`/chats/${id}/artifacts`),
       ]);
       resetChat();
@@ -359,15 +394,19 @@ export default function Home() {
   }
 
   async function send(text = prompt) {
-    const ragDocumentId =
-      ragEnabled && readySelectedDocument
-        ? readySelectedDocument.id
+    const ragBody =
+      ragEnabled && readySelectedDocument && activeRagStrategy
+        ? {
+            ragDocumentId: readySelectedDocument.id,
+            ragStrategy: activeRagStrategy,
+            acceptProcessing: true,
+          }
         : undefined;
     if (
       (!text.trim() && (ragEnabled || !attachments.length)) ||
       locked ||
       !modelId ||
-      (ragEnabled && (!ragDocumentId || !ragConsentAccepted))
+      (ragEnabled && (!ragBody || !ragConsentAccepted))
     )
       return;
     const isFirstMessage = !chat.messages.some(
@@ -376,6 +415,7 @@ export default function Home() {
     setPreparing(true);
     setError("");
     setNotice("");
+    setStreamingSources([]);
     try {
       let id = activeId;
       if (!id) {
@@ -410,9 +450,7 @@ export default function Home() {
           body: {
             chatId: id,
             modelId,
-            ...(ragDocumentId
-              ? { ragDocumentId, acceptProcessing: true }
-              : {}),
+            ...(ragBody ?? {}),
           },
         },
       );
@@ -459,27 +497,30 @@ export default function Home() {
   }
 
   async function regenerate(id?: string) {
-    const ragDocumentId =
-      ragEnabled && readySelectedDocument
-        ? readySelectedDocument.id
+    const ragBody =
+      ragEnabled && readySelectedDocument && activeRagStrategy
+        ? {
+            ragDocumentId: readySelectedDocument.id,
+            ragStrategy: activeRagStrategy,
+            acceptProcessing: true,
+          }
         : undefined;
     if (
       locked ||
       !activeId ||
       !modelId ||
-      (ragEnabled && (!ragDocumentId || !ragConsentAccepted))
+      (ragEnabled && (!ragBody || !ragConsentAccepted))
     )
       return;
     setError("");
+    setStreamingSources([]);
     try {
       await chat.regenerate({
         messageId: id,
         body: {
           chatId: activeId,
           modelId,
-          ...(ragDocumentId
-            ? { ragDocumentId, acceptProcessing: true }
-            : {}),
+          ...(ragBody ?? {}),
         },
       });
     } catch (error) {
@@ -633,6 +674,8 @@ export default function Home() {
       setDocuments((current) =>
         (current ?? []).filter((document) => document.id !== id),
       );
+      if (selectedDocumentId === id || autoSelectDocumentId === id)
+        setRagStrategy("kg");
       setSelectedDocumentId((current) => (current === id ? "" : current));
       setAutoSelectDocumentId((current) => (current === id ? "" : current));
       setDocumentsError("");
@@ -809,7 +852,8 @@ export default function Home() {
           error={error || chat.error?.message}
           votes={votes}
           resolveFileUrl={resolveFileUrl}
-          resolveSourceUrl={resolveCitationUrl}
+          resolveSourceUrl={resolveCitationSource}
+          streamingSources={streamingSources}
           onEdit={editMessage}
           onRegenerate={regenerate}
           onVote={vote}
@@ -826,9 +870,18 @@ export default function Home() {
         </p>
       )}
       <div className="mx-auto w-full max-w-4xl shrink-0 px-2 pb-3 md:px-4 md:pb-4">
-        {!chat.messages.length && !opening && (
-          <SuggestedActions onSuggest={send} disabled={locked || !modelId} />
-        )}
+        {!opening && !editing &&
+          (ragReady ? (
+            <PdfSuggestedActions
+              onSuggest={(text) => void send(text)}
+              disabled={locked || !modelId || !ragConsentAccepted}
+            />
+          ) : !ragEnabled && !chat.messages.length ? (
+            <SuggestedActions
+              onSuggest={(text) => void send(text)}
+              disabled={locked || !modelId}
+            />
+          ) : null)}
         <ChatComposer
           value={prompt}
           onChange={setPrompt}
@@ -858,6 +911,8 @@ export default function Home() {
             setRagEnabled(enabled);
             setRagConsentAccepted(false);
             setRagError("");
+            setRagStrategy("kg");
+            setStreamingSources([]);
             if (enabled) void refreshDocuments();
           }}
           documentConfig={documentConfig}
@@ -871,6 +926,10 @@ export default function Home() {
           ragDocumentsError={documentsError}
           ragNow={now}
           ragDeletingId={deletingDocumentId}
+          ragStrategy={activeRagStrategy ?? ragStrategy}
+          onRagStrategyChange={(strategy) => {
+            if (readyStrategies.includes(strategy)) setRagStrategy(strategy);
+          }}
           onRagRetry={() => void refreshDocuments()}
           onRagSelect={selectRagDocument}
           onRagDelete={(id) => void deleteRagDocument(id)}
@@ -882,6 +941,7 @@ export default function Home() {
             setAutoSelectDocumentId("");
             setRagConsentAccepted(false);
             setRagError("");
+            setRagStrategy("kg");
           }}
         />
       </div>
