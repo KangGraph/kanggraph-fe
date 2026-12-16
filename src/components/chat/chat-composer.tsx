@@ -10,6 +10,42 @@ import {
 } from "lucide-react";
 import Image from "next/image";
 import { useRef, useState } from "react";
+import {
+  documentFailureMessage,
+  isDocumentExpired,
+  type DocumentConfig,
+  type IndexedDocument,
+} from "@/lib/documents";
+
+const documentStatusLabels: Record<IndexedDocument["status"], string> = {
+  queued: "Queued",
+  indexing: "Indexing",
+  ready: "Ready",
+  failed: "Failed",
+};
+
+function formatMiB(bytes: number) {
+  return `${(bytes / 1_048_576).toLocaleString(undefined, {
+    maximumFractionDigits: 2,
+  })} MiB`;
+}
+
+function expiryLabel(expiresAt: string, now: number) {
+  const timestamp = Date.parse(expiresAt);
+  if (!Number.isFinite(timestamp)) return "Expiry unavailable";
+  const formatted = new Date(timestamp).toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  if (now > 0 && timestamp <= now) return `Expired ${formatted}`;
+  if (now <= 0) return `Expires ${formatted}`;
+  const totalMinutes = Math.max(1, Math.ceil((timestamp - now) / 60_000));
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return `Expires ${formatted} (${hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`} left)`;
+}
 
 // Adapted from Vercel chatbot (Apache-2.0), components/chat/{greeting,suggested-actions,multimodal-input}.tsx.
 export type ChatComposerProps = {
@@ -36,14 +72,17 @@ export type ChatComposerProps = {
   onRemoveAttachment: (id: string) => void;
   ragEnabled: boolean;
   onRagEnabledChange: (enabled: boolean) => void;
-  documentConfig: {
-    enabled: boolean;
-    maxUploadBytes: number;
-    maxPages: number;
-  } | null;
+  documentConfig: DocumentConfig | null;
   ragConsentAccepted: boolean;
   onRagConsentChange: (accepted: boolean) => void;
-  ragDocument: { name: string } | null;
+  ragDocument: IndexedDocument | null;
+  ragDocuments: IndexedDocument[] | null;
+  ragDocumentsError: string;
+  ragNow: number;
+  ragDeletingId: string;
+  onRagRetry: () => void;
+  onRagSelect: (id: string) => void;
+  onRagDelete: (id: string) => void;
   ragUploading: boolean;
   ragError: string;
   onRagUpload: (files: File[]) => void;
@@ -53,16 +92,31 @@ export type ChatComposerProps = {
 export function ChatComposer(props: ChatComposerProps) {
   const fileRef = useRef<HTMLInputElement>(null);
   const ragFileRef = useRef<HTMLInputElement>(null);
-  const uploadLimit = props.documentConfig?.enabled
-    ? `${(props.documentConfig.maxUploadBytes / 1_048_576).toLocaleString(undefined, { maximumFractionDigits: 2 })} MiB and ${props.documentConfig.maxPages} pages`
-    : "";
+  const config = props.documentConfig;
+  const uploadLimit =
+    config?.enabled
+      ? `${formatMiB(config.maxUploadBytes)} and ${config.maxPages} pages`
+      : "";
+  const documentLimits =
+    config?.enabled
+      ? `PDFs up to ${formatMiB(config.maxUploadBytes)} and ${config.maxPages} pages; ${config.maxActiveDocuments} active PDFs; ${config.maxUploadsPerDay} uploads per day; stored ${config.retentionHours} hours.`
+      : "";
+  const ragDescription = props.ragEnabled
+    ? "Document chat is on. Pick a ready PDF below."
+    : !props.documentConfig
+      ? "Document chat status is unavailable. Regular chat and file uploads stay available."
+      : !props.documentConfig.enabled
+        ? "Document chat is unavailable. Regular chat and file uploads stay available."
+        : props.attachments.length || props.uploading
+          ? "Remove regular attachments before enabling document chat."
+          : "Off by default. Regular chat and file uploads stay unchanged.";
   const ragStatusError = props.ragError;
   const ragStatus = props.ragUploading
-    ? "Saving PDF…"
+    ? "Uploading PDF…"
     : !props.ragDocument
       ? props.ragConsentAccepted
-        ? `Choose one PDF (${uploadLimit} max).`
-        : "Read the notice and consent before choosing a PDF."
+        ? `Choose a PDF to upload, or select a ready PDF below (${uploadLimit} max).`
+        : "Read the notice and consent before uploading or sending a PDF."
       : "Ready to answer questions from this PDF.";
   const canSend = Boolean(
     (props.value.trim() || (!props.ragEnabled && props.attachments.length)) &&
@@ -70,7 +124,9 @@ export function ChatComposer(props: ChatComposerProps) {
     !props.disabled &&
     !props.uploading &&
     !props.ragUploading &&
-    (!props.ragEnabled || (props.ragDocument && props.ragConsentAccepted)),
+    !props.ragDeletingId &&
+    (!props.ragEnabled ||
+      (props.ragDocument?.status === "ready" && props.ragConsentAccepted)),
   );
 
   return (
@@ -93,16 +149,16 @@ export function ChatComposer(props: ChatComposerProps) {
             id="document-rag-description"
             className="text-xs text-muted-foreground"
           >
-            {props.ragEnabled
-              ? `Document chat is on. Up to ${uploadLimit}.`
-              : !props.documentConfig
-                ? "Document chat status is unavailable. Regular chat and file uploads stay available."
-                : !props.documentConfig.enabled
-                  ? "Document chat is unavailable. Regular chat and file uploads stay available."
-                  : props.attachments.length || props.uploading
-                    ? "Remove regular attachments before enabling document chat."
-                    : `Off by default. One PDF, up to ${uploadLimit}. Regular chat and file uploads stay unchanged.`}
+            {ragDescription}
           </p>
+          {config?.enabled && (
+            <p
+              id="document-rag-limits"
+              className="text-xs text-muted-foreground"
+            >
+              Limits: {documentLimits}
+            </p>
+          )}
         </div>
         <input
           id="document-rag-toggle"
@@ -114,16 +170,21 @@ export function ChatComposer(props: ChatComposerProps) {
             props.disabled ||
             props.busy ||
             props.ragUploading ||
+            Boolean(props.ragDeletingId) ||
             !props.documentConfig?.enabled ||
             (!props.ragEnabled &&
               Boolean(props.attachments.length || props.uploading))
           }
-          aria-describedby="document-rag-description"
+          aria-describedby={
+            config?.enabled
+              ? "document-rag-description document-rag-limits"
+              : "document-rag-description"
+          }
           className="relative h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full border border-border bg-muted transition-colors checked:border-foreground checked:bg-foreground before:absolute before:left-0.5 before:top-0.5 before:size-5 before:rounded-full before:bg-foreground before:content-[''] before:transition-transform checked:before:translate-x-5 checked:before:bg-background disabled:cursor-not-allowed"
         />
       </div>
       {props.ragEnabled && (
-        <div className="flex flex-col gap-2 border-b border-border/50 px-3 py-3">
+        <div className="flex flex-col gap-3 border-b border-border/50 px-3 py-3">
           <section aria-labelledby="document-rag-notice-heading">
             <h2
               id="document-rag-notice-heading"
@@ -135,8 +196,14 @@ export function ChatComposer(props: ChatComposerProps) {
               id="document-rag-notice"
               className="mt-1 text-xs leading-relaxed text-muted-foreground"
             >
-              PDFs are sent to LlamaParse; relevant excerpts and your questions
-              go to the answer provider. Use only non-sensitive PDFs.
+              Full PDFs are sent to LlamaParse for parsing. LlamaParse reports
+              48-hour retention for uploaded source and cache files; KangGraph
+              cannot guarantee deletion of provider copies. Extracted content,
+              page crops, and your questions go to the configured LLM. Vector
+              text and questions go to Cloudflare. KangGraph keeps stored PDFs,
+              vectors, crops, and index for{" "}
+              {config?.retentionHours ?? 24} hours after upload, then cleans them
+              up.
             </p>
           </section>
           <label
@@ -150,15 +217,27 @@ export function ChatComposer(props: ChatComposerProps) {
               onChange={(event) =>
                 props.onRagConsentChange(event.currentTarget.checked)
               }
-              disabled={props.disabled || props.busy || props.ragUploading}
+              disabled={
+                props.disabled ||
+                props.busy ||
+                props.ragUploading ||
+                Boolean(props.ragDeletingId)
+              }
               aria-describedby="document-rag-notice"
               className="mt-0.5 size-4 shrink-0 accent-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
             />
-            <span>I agree to send this PDF and my questions for processing.</span>
+            <span>
+              I consent to sending this PDF to LlamaParse, its content and page
+              crops and my questions to the configured LLM, and text vectors and
+              questions to Cloudflare.
+            </span>
           </label>
           <div className="flex flex-wrap items-center gap-2">
             <div className="min-w-0 flex-1">
-              <p className="truncate text-xs font-medium">
+              <p
+                className="truncate text-xs font-medium"
+                title={props.ragDocument?.name}
+              >
                 {props.ragDocument?.name ?? "No PDF selected"}
               </p>
               <p
@@ -176,21 +255,28 @@ export function ChatComposer(props: ChatComposerProps) {
                 props.disabled ||
                 props.busy ||
                 props.ragUploading ||
+                !config?.enabled ||
+                Boolean(props.ragDeletingId) ||
                 !props.ragConsentAccepted
               }
               className="min-h-10 rounded-lg border border-border/60 px-3 text-xs font-medium hover:bg-muted disabled:opacity-50"
             >
-              {props.ragDocument ? "Replace PDF" : "Choose PDF"}
+              {props.ragUploading ? "Uploading…" : "Upload PDF"}
             </button>
             {props.ragDocument && (
               <button
                 type="button"
                 onClick={props.onClearRagDocument}
-                disabled={props.disabled || props.busy || props.ragUploading}
-                aria-label={`Remove ${props.ragDocument.name} from this chat`}
+                disabled={
+                  props.disabled ||
+                  props.busy ||
+                  props.ragUploading ||
+                  Boolean(props.ragDeletingId)
+                }
+                aria-label={`Deselect ${props.ragDocument.name}`}
                 className="min-h-10 rounded-lg px-3 text-xs text-muted-foreground hover:bg-muted disabled:opacity-50"
               >
-                Remove from chat
+                Deselect
               </button>
             )}
             <input
@@ -198,7 +284,7 @@ export function ChatComposer(props: ChatComposerProps) {
               type="file"
               accept=".pdf,application/pdf"
               className="hidden"
-              disabled={!props.ragConsentAccepted}
+              disabled={!props.ragConsentAccepted || !config?.enabled}
               onChange={(event) => {
                 if (event.target.files)
                   props.onRagUpload(Array.from(event.target.files));
@@ -206,6 +292,23 @@ export function ChatComposer(props: ChatComposerProps) {
               }}
             />
           </div>
+          <DocumentLibrary
+            documents={props.ragDocuments}
+            error={props.ragDocumentsError}
+            selectedId={props.ragDocument?.id ?? ""}
+            now={props.ragNow}
+            maxPages={config?.maxPages}
+            disabled={Boolean(
+              props.disabled ||
+                props.busy ||
+                props.ragUploading ||
+                props.ragDeletingId,
+            )}
+            deletingId={props.ragDeletingId}
+            onRetry={props.onRagRetry}
+            onSelect={props.onRagSelect}
+            onDelete={props.onRagDelete}
+          />
         </div>
       )}
       {Boolean(!props.ragEnabled && (props.attachments.length || props.uploading)) && (
@@ -350,6 +453,165 @@ export function ChatComposer(props: ChatComposerProps) {
         )}
       </div>
     </form>
+  );
+}
+
+function DocumentLibrary({
+  documents,
+  error,
+  selectedId,
+  now,
+  maxPages,
+  disabled,
+  deletingId,
+  onRetry,
+  onSelect,
+  onDelete,
+}: {
+  documents: IndexedDocument[] | null;
+  error: string;
+  selectedId: string;
+  now: number;
+  maxPages?: number;
+  disabled: boolean;
+  deletingId: string;
+  onRetry: () => void;
+  onSelect: (id: string) => void;
+  onDelete: (id: string) => void;
+}) {
+  return (
+    <section aria-labelledby="document-library-heading">
+      <div className="flex items-center justify-between gap-2">
+        <h3 id="document-library-heading" className="text-xs font-medium">
+          Your PDFs
+        </h3>
+        <button
+          type="button"
+          onClick={onRetry}
+          disabled={disabled}
+          className="min-h-8 rounded-md px-2 text-[11px] text-muted-foreground underline-offset-2 hover:bg-muted hover:underline disabled:opacity-50"
+        >
+          Refresh
+        </button>
+      </div>
+      {error && (
+        <p role="alert" className="mt-1 text-xs text-destructive">
+          {error}
+        </p>
+      )}
+      {documents === null ? (
+        !error && (
+          <p role="status" className="mt-1 text-xs text-muted-foreground">
+            Loading your PDFs…
+          </p>
+        )
+      ) : documents.length === 0 ? (
+        <p className="mt-1 text-xs text-muted-foreground">
+          No PDFs yet. Upload a PDF to start document chat.
+        </p>
+      ) : (
+        <ul
+          aria-label="Your PDFs"
+          className="mt-1.5 flex max-h-48 flex-col gap-1.5 overflow-y-auto pr-1"
+        >
+          {documents.map((document) => {
+            const expired = isDocumentExpired(document, now);
+            const selected = selectedId === document.id;
+            const progress =
+              document.status !== "failed" &&
+              document.status !== "ready" &&
+              document.processedPages !== null &&
+              document.totalPages !== null &&
+              document.totalPages > 0
+                ? Math.min(
+                    Math.max(document.processedPages, 0),
+                    document.totalPages,
+                  )
+                : null;
+            const failure =
+              !expired && document.status === "failed"
+                ? documentFailureMessage(document, maxPages)
+                : "";
+            return (
+              <li
+                key={document.id}
+                className={`rounded-lg border px-2.5 py-2 ${
+                  selected
+                    ? "border-foreground/60 bg-muted/60"
+                    : "border-border/50"
+                }`}
+              >
+                <div className="flex items-start gap-2">
+                  <div className="min-w-0 flex-1">
+                    <p
+                      className="truncate text-xs font-medium"
+                      title={document.name}
+                    >
+                      {document.name}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {expired
+                        ? "Expired"
+                        : documentStatusLabels[document.status]}
+                      {!expired && document.stage
+                        ? ` · Stage: ${document.stage}`
+                        : ""}
+                    </p>
+                    {progress !== null && (
+                      <div className="mt-1">
+                        <p className="text-xs text-muted-foreground">
+                          Processed {document.processedPages} of{" "}
+                          {document.totalPages} pages
+                        </p>
+                        <progress
+                          aria-label={`${document.name} processing progress`}
+                          value={progress}
+                          max={document.totalPages ?? undefined}
+                          className="mt-1 block h-1 w-full"
+                        />
+                      </div>
+                    )}
+                    {failure && (
+                      <p
+                        role="alert"
+                        className="mt-1 text-xs text-destructive"
+                      >
+                        {failure}
+                      </p>
+                    )}
+                    <p className="mt-1 text-[11px] text-muted-foreground">
+                      {expiryLabel(document.expiresAt, now)}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 flex-col items-end gap-1">
+                    {!expired && document.status === "ready" && (
+                      <button
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => onSelect(document.id)}
+                        disabled={disabled || selected}
+                        className="min-h-8 rounded-md border border-border/60 px-2 text-[11px] font-medium hover:bg-muted disabled:opacity-60"
+                      >
+                        {selected ? "Selected" : "Use for chat"}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onDelete(document.id)}
+                      disabled={disabled || deletingId === document.id}
+                      aria-label={`Delete ${document.name}`}
+                      className="min-h-8 rounded-md px-2 text-[11px] text-muted-foreground hover:bg-muted hover:text-destructive disabled:opacity-50"
+                    >
+                      {deletingId === document.id ? "Deleting…" : "Delete"}
+                    </button>
+                  </div>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
   );
 }
 

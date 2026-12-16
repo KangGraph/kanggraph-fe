@@ -19,6 +19,13 @@ import {
   resolveCitationUrl,
   resolveFileUrl,
 } from "@/lib/api";
+import {
+  documentErrorMessage,
+  documentFailureMessage,
+  isDocumentExpired,
+  type DocumentConfig,
+  type IndexedDocument,
+} from "@/lib/documents";
 
 type Visibility = "private" | "public";
 type Chat = {
@@ -36,12 +43,6 @@ type Attachment = {
   size: number;
   url: string;
 };
-type DocumentConfig = {
-  enabled: boolean;
-  maxUploadBytes: number;
-  maxPages: number;
-};
-type DocumentAttachment = { id: string; name: string };
 type ArtifactDraft = {
   id?: string;
   kind: string;
@@ -87,6 +88,19 @@ async function loadDocumentConfig() {
   }
 }
 
+async function loadDocuments() {
+  try {
+    return {
+      documents: await api<IndexedDocument[]>("/documents", {
+        cache: "no-store",
+      }),
+      error: "",
+    };
+  } catch (error) {
+    return { documents: null, error: documentErrorMessage(error) };
+  }
+}
+
 export default function Home() {
   const [user, setUser] = useState<{ email: string } | null>(null);
   const [loading, setLoading] = useState(true);
@@ -107,11 +121,15 @@ export default function Home() {
   const [uploading, setUploading] = useState(false);
   const [ragEnabled, setRagEnabled] = useState(false);
   const [documentConfig, setDocumentConfig] = useState<DocumentConfig | null>(null);
+  const [documents, setDocuments] = useState<IndexedDocument[] | null>(null);
+  const [documentsError, setDocumentsError] = useState("");
+  const [selectedDocumentId, setSelectedDocumentId] = useState("");
+  const [autoSelectDocumentId, setAutoSelectDocumentId] = useState("");
+  const [deletingDocumentId, setDeletingDocumentId] = useState("");
   const [ragConsentAccepted, setRagConsentAccepted] = useState(false);
-  const [ragDocument, setRagDocument] =
-    useState<DocumentAttachment | null>(null);
   const [ragUploading, setRagUploading] = useState(false);
   const [ragError, setRagError] = useState("");
+  const [now, setNow] = useState(0);
   const [votes, setVotes] = useState<Record<string, Vote>>({});
   const [artifacts, setArtifacts] = useState<Artifact[]>([]);
   const [showArtifacts, setShowArtifacts] = useState(false);
@@ -122,7 +140,35 @@ export default function Home() {
   const chat = useChat({ id: transportId, transport: chatTransport });
   const busy = chat.status === "submitted" || chat.status === "streaming";
   const locked =
-    busy || preparing || opening || uploading || ragUploading || saving;
+    busy ||
+    preparing ||
+    opening ||
+    uploading ||
+    ragUploading ||
+    Boolean(deletingDocumentId) ||
+    saving;
+  const selectedDocument =
+    (selectedDocumentId
+      ? (documents ?? []).find(
+          (document) => document.id === selectedDocumentId,
+        )
+      : undefined) ??
+    (autoSelectDocumentId
+      ? (documents ?? []).find(
+          (document) => document.id === autoSelectDocumentId,
+        )
+      : undefined) ??
+    null;
+  const readySelectedDocument =
+    selectedDocument &&
+    selectedDocument.status === "ready" &&
+    !isDocumentExpired(selectedDocument, now)
+      ? selectedDocument
+      : null;
+  const hasPendingDocuments = (documents ?? []).some(
+    (document) =>
+      document.status === "queued" || document.status === "indexing",
+  );
 
   function applyWorkspace([history, catalog]: Awaited<
     ReturnType<typeof loadWorkspace>
@@ -143,13 +189,16 @@ export default function Home() {
     async function init() {
       try {
         const session = await api<{ user: { email: string } }>("/auth/session");
-        const [workspace, config] = await Promise.all([
+        const [workspace, config, library] = await Promise.all([
           loadWorkspace(),
           loadDocumentConfig(),
+          loadDocuments(),
         ]);
         if (!active) return;
         setUser(session.user);
         setDocumentConfig(config);
+        setDocuments(library.documents);
+        setDocumentsError(library.error);
         applyWorkspace(workspace);
       } catch (error) {
         if (active && !(error instanceof ApiError && error.status === 401))
@@ -164,6 +213,49 @@ export default function Home() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!user) return;
+    const update = () => setNow(Date.now());
+    const initial = setTimeout(update, 0);
+    const timer = setInterval(update, 15_000);
+    return () => {
+      clearTimeout(initial);
+      clearInterval(timer);
+    };
+  }, [user]);
+
+  useEffect(() => {
+    if (!user || !hasPendingDocuments) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const controller = new AbortController();
+    async function poll() {
+      let delay = 1500;
+      try {
+        const list = await api<IndexedDocument[]>("/documents", {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        if (!active) return;
+        setDocuments(list);
+        setDocumentsError("");
+      } catch (failure) {
+        if (!active) return;
+        if (failure instanceof DOMException && failure.name === "AbortError")
+          return;
+        setDocumentsError(documentErrorMessage(failure));
+        delay = 5000;
+      }
+      if (active) timer = setTimeout(() => void poll(), delay);
+    }
+    timer = setTimeout(() => void poll(), 750);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [user, hasPendingDocuments]);
+
   function resetChat() {
     chat.setMessages([]);
     chat.clearError();
@@ -174,7 +266,8 @@ export default function Home() {
     setAttachments([]);
     setRagEnabled(false);
     setRagConsentAccepted(false);
-    setRagDocument(null);
+    setSelectedDocumentId("");
+    setAutoSelectDocumentId("");
     setRagUploading(false);
     setRagError("");
     setArtifacts([]);
@@ -189,7 +282,7 @@ export default function Home() {
     if (locked || id === activeId) return;
     setOpening(true);
     try {
-      const [saved, documents] = await Promise.all([
+      const [saved, savedArtifacts] = await Promise.all([
         api<{ chat: Chat; messages: UIMessage[] }>(`/chats/${id}`),
         api<{ artifacts: Artifact[] }>(`/chats/${id}/artifacts`),
       ]);
@@ -198,7 +291,7 @@ export default function Home() {
       chat.setMessages(saved.messages);
       setModelId(saved.chat.modelId);
       setVisibility(saved.chat.visibility);
-      setArtifacts(documents.artifacts);
+      setArtifacts(savedArtifacts.artifacts);
     } catch (error) {
       setError(errorText(error));
     } finally {
@@ -266,7 +359,10 @@ export default function Home() {
   }
 
   async function send(text = prompt) {
-    const ragDocumentId = ragEnabled ? ragDocument?.id : undefined;
+    const ragDocumentId =
+      ragEnabled && readySelectedDocument
+        ? readySelectedDocument.id
+        : undefined;
     if (
       (!text.trim() && (ragEnabled || !attachments.length)) ||
       locked ||
@@ -363,7 +459,10 @@ export default function Home() {
   }
 
   async function regenerate(id?: string) {
-    const ragDocumentId = ragEnabled ? ragDocument?.id : undefined;
+    const ragDocumentId =
+      ragEnabled && readySelectedDocument
+        ? readySelectedDocument.id
+        : undefined;
     if (
       locked ||
       !activeId ||
@@ -469,16 +568,79 @@ export default function Home() {
       const form = new FormData();
       form.append("file", files[0]);
       form.append("acceptProcessing", "true");
-      setRagDocument(
-        await api<DocumentAttachment>("/documents", {
-          method: "POST",
-          body: form,
-        }),
-      );
+      const created = await api<IndexedDocument>("/documents", {
+        method: "POST",
+        body: form,
+      });
+      setDocuments((current) => [
+        created,
+        ...(current ?? []).filter((document) => document.id !== created.id),
+      ]);
+      setDocumentsError("");
+      if (isDocumentExpired(created, Date.now())) {
+        setAutoSelectDocumentId("");
+        setRagError(
+          "This PDF has expired. Upload it again to use document chat.",
+        );
+      } else if (created.status === "ready") {
+        setSelectedDocumentId(created.id);
+        setAutoSelectDocumentId("");
+      } else if (created.status === "failed") {
+        setAutoSelectDocumentId("");
+        setRagError(documentFailureMessage(created, documentConfig.maxPages));
+      } else {
+        setAutoSelectDocumentId(created.id);
+      }
     } catch (failure) {
-      setRagError(errorText(failure));
+      setRagError(documentErrorMessage(failure));
     } finally {
       setRagUploading(false);
+    }
+  }
+
+  async function refreshDocuments() {
+    try {
+      const list = await api<IndexedDocument[]>("/documents", {
+        cache: "no-store",
+      });
+      setDocuments(list);
+      setDocumentsError("");
+    } catch (error) {
+      setDocumentsError(documentErrorMessage(error));
+    }
+  }
+
+  function selectRagDocument(id: string) {
+    if (locked) return;
+    const found = (documents ?? []).find((document) => document.id === id);
+    if (
+      !found ||
+      found.status !== "ready" ||
+      isDocumentExpired(found, Date.now())
+    )
+      return;
+    setSelectedDocumentId(id);
+    setAutoSelectDocumentId("");
+    setRagError("");
+  }
+
+  async function deleteRagDocument(id: string) {
+    if (locked || deletingDocumentId) return;
+    setDeletingDocumentId(id);
+    setRagError("");
+    try {
+      await api(`/documents/${encodeURIComponent(id)}`, { method: "DELETE" });
+      setDocuments((current) =>
+        (current ?? []).filter((document) => document.id !== id),
+      );
+      setSelectedDocumentId((current) => (current === id ? "" : current));
+      setAutoSelectDocumentId((current) => (current === id ? "" : current));
+      setDocumentsError("");
+      setNotice("PDF deleted.");
+    } catch (failure) {
+      setRagError(documentErrorMessage(failure));
+    } finally {
+      setDeletingDocumentId("");
     }
   }
 
@@ -542,12 +704,15 @@ export default function Home() {
           body: JSON.stringify({ email, password }),
         },
       );
-      const [workspace, config] = await Promise.all([
+      const [workspace, config, library] = await Promise.all([
         loadWorkspace(),
         loadDocumentConfig(),
+        loadDocuments(),
       ]);
       setUser(session.user);
       setDocumentConfig(config);
+      setDocuments(library.documents);
+      setDocumentsError(library.error);
       applyWorkspace(workspace);
     } catch (error) {
       setError(errorText(error));
@@ -565,6 +730,9 @@ export default function Home() {
       setVotes({});
       setUser(null);
       setDocumentConfig(null);
+      setDocuments(null);
+      setDocumentsError("");
+      setDeletingDocumentId("");
       setRegister(false);
     } catch (error) {
       setError(errorText(error));
@@ -690,6 +858,7 @@ export default function Home() {
             setRagEnabled(enabled);
             setRagConsentAccepted(false);
             setRagError("");
+            if (enabled) void refreshDocuments();
           }}
           documentConfig={documentConfig}
           ragConsentAccepted={ragConsentAccepted}
@@ -697,12 +866,20 @@ export default function Home() {
             setRagConsentAccepted(accepted);
             if (accepted) setRagError("");
           }}
-          ragDocument={ragDocument}
+          ragDocument={readySelectedDocument}
+          ragDocuments={documents}
+          ragDocumentsError={documentsError}
+          ragNow={now}
+          ragDeletingId={deletingDocumentId}
+          onRagRetry={() => void refreshDocuments()}
+          onRagSelect={selectRagDocument}
+          onRagDelete={(id) => void deleteRagDocument(id)}
           ragUploading={ragUploading}
           ragError={ragError}
           onRagUpload={uploadRagDocument}
           onClearRagDocument={() => {
-            setRagDocument(null);
+            setSelectedDocumentId("");
+            setAutoSelectDocumentId("");
             setRagConsentAccepted(false);
             setRagError("");
           }}
