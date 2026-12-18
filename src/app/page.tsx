@@ -24,14 +24,23 @@ import {
   type RetrievalSource,
 } from "@/lib/api";
 import {
+  buildRagSelectionBody,
+  commonDocumentStrategies,
   documentErrorMessage,
   documentFailureMessage,
-  documentStrategies,
+  documentLimitMessage,
   effectiveDocumentLimits,
-  effectiveDocumentStrategy,
-  formatMiB,
+  effectiveDocumentStrategies,
   isDocumentExpired,
+  maxSelectedDocuments,
+  maxUploadBatchSize,
+  normalizeDocumentSelection,
+  selectedReadyDocuments,
+  upsertDocument,
+  withUploadedDocument,
   type DocumentConfig,
+  type DocumentSelection,
+  type DocumentUploadItem,
   type IndexedDocument,
   type RetrievalStrategy,
 } from "@/lib/documents";
@@ -85,18 +94,24 @@ const chatTransport = new DefaultChatTransport<ChatMessage>({
     body: {
       messages,
       modelId: body?.modelId,
-      ragDocumentId: body?.ragDocumentId,
+      ragDocumentIds: body?.ragDocumentIds,
       ragStrategy: body?.ragStrategy,
       acceptProcessing: body?.acceptProcessing,
     },
   }),
 });
-const errorText = (error: unknown) =>
-  error instanceof ApiError && error.status === 429
-    ? quotaMessage
-    : error instanceof Error
-      ? error.message
-      : "Something went wrong. Try again.";
+const privateDocumentChatMessage =
+  "Chats that use PDF documents stay private. They can’t be shared or made public.";
+const errorText = (error: unknown) => {
+  if (error instanceof ApiError) {
+    if (error.code === "private_document_chat")
+      return privateDocumentChatMessage;
+    if (error.status === 429) return quotaMessage;
+  }
+  return error instanceof Error
+    ? error.message
+    : "Something went wrong. Try again.";
+};
 const messageText = (message: UIMessage) =>
   message.parts
     .flatMap((part) => (part.type === "text" ? [part.text] : []))
@@ -154,8 +169,11 @@ export default function Home() {
   const [documentConfig, setDocumentConfig] = useState<DocumentConfig | null>(null);
   const [documents, setDocuments] = useState<IndexedDocument[] | null>(null);
   const [documentsError, setDocumentsError] = useState("");
-  const [selectedDocumentId, setSelectedDocumentId] = useState("");
-  const [autoSelectDocumentId, setAutoSelectDocumentId] = useState("");
+  const [ragSelection, setRagSelection] = useState<DocumentSelection>({
+    selected: [],
+    pending: [],
+  });
+  const [ragUploadQueue, setRagUploadQueue] = useState<DocumentUploadItem[]>([]);
   const [deletingDocumentId, setDeletingDocumentId] = useState("");
   const [ragConsentAccepted, setRagConsentAccepted] = useState(false);
   const [ragUploading, setRagUploading] = useState(false);
@@ -189,33 +207,23 @@ export default function Home() {
     ragUploading ||
     Boolean(deletingDocumentId) ||
     saving;
-  const selectedDocument =
-    (selectedDocumentId
-      ? (documents ?? []).find(
-          (document) => document.id === selectedDocumentId,
-        )
-      : undefined) ??
-    (autoSelectDocumentId
-      ? (documents ?? []).find(
-          (document) => document.id === autoSelectDocumentId,
-        )
-      : undefined) ??
-    null;
-  const readySelectedDocument =
-    selectedDocument &&
-    selectedDocument.status === "ready" &&
-    !isDocumentExpired(selectedDocument, now)
-      ? selectedDocument
-      : null;
-  const readyStrategies = readySelectedDocument
-    ? documentStrategies(readySelectedDocument)
-    : [];
-  const activeRagStrategy = effectiveDocumentStrategy(
-    readySelectedDocument,
+  const effectiveSelection = normalizeDocumentSelection(
+    ragSelection,
+    documents,
+    now,
+  );
+  const selectedDocuments = selectedReadyDocuments(
+    documents,
+    effectiveSelection.selected,
+    now,
+  );
+  const readyStrategies = commonDocumentStrategies(selectedDocuments);
+  const activeRagStrategy = effectiveDocumentStrategies(
+    selectedDocuments,
     ragStrategy,
   );
   const ragReady = Boolean(
-    ragEnabled && readySelectedDocument && activeRagStrategy,
+    ragEnabled && selectedDocuments.length && activeRagStrategy,
   );
   const hasPendingDocuments = (documents ?? []).some(
     (document) =>
@@ -290,6 +298,9 @@ export default function Home() {
         });
         if (!active) return;
         setDocuments(list);
+        setRagSelection((current) =>
+          normalizeDocumentSelection(current, list, Date.now()),
+        );
         setDocumentsError("");
       } catch (failure) {
         if (!active) return;
@@ -318,8 +329,8 @@ export default function Home() {
     setAttachments([]);
     setRagEnabled(false);
     setRagConsentAccepted(false);
-    setSelectedDocumentId("");
-    setAutoSelectDocumentId("");
+    setRagSelection({ selected: [], pending: [] });
+    setRagUploadQueue([]);
     setRagUploading(false);
     setRagError("");
     setRagStrategy("kg");
@@ -375,6 +386,7 @@ export default function Home() {
     }
     const oldVisibility = visibility;
     const oldModel = modelId;
+    setError("");
     if (change.modelId) setModelId(change.modelId);
     if (change.visibility) setVisibility(change.visibility);
     try {
@@ -397,6 +409,7 @@ export default function Home() {
 
   async function shareChat() {
     if (!activeId) return;
+    setError("");
     try {
       const result = await api<{ shareId: string }>(
         `/chats/${activeId}/share`,
@@ -412,15 +425,43 @@ export default function Home() {
     }
   }
 
+  async function refreshChatMetadata(
+    id: string,
+    previousVisibility: Visibility,
+    documentRequest: boolean,
+  ) {
+    try {
+      const { chat: refreshed } = await api<{ chat: Chat }>(`/chats/${id}`);
+      setChats((current) =>
+        current.map((item) =>
+          item.id === id ? { ...item, title: refreshed.title } : item,
+        ),
+      );
+      if (
+        documentRequest &&
+        previousVisibility === "public" &&
+        refreshed.visibility === "private"
+      ) {
+        setVisibility("private");
+        setNotice(
+          "Document chats stay private, so the public link was removed.",
+        );
+      }
+    } catch {
+      // Keep the current metadata when the refresh fails.
+    }
+  }
+
   async function send(text = prompt) {
     const ragBody =
-      ragEnabled && readySelectedDocument && activeRagStrategy
-        ? {
-            ragDocumentId: readySelectedDocument.id,
-            ragStrategy: activeRagStrategy,
-            acceptProcessing: true,
-          }
-        : undefined;
+      buildRagSelectionBody(
+        ragEnabled,
+        ragConsentAccepted,
+        documents,
+        ragSelection,
+        ragStrategy,
+        Date.now(),
+      ) ?? undefined;
     if (
       (!text.trim() && (ragEnabled || !attachments.length)) ||
       locked ||
@@ -431,6 +472,7 @@ export default function Home() {
     const isFirstMessage = !chat.messages.some(
       (message) => message.role === "user",
     );
+    const previousVisibility = visibility;
     setPreparing(true);
     setError("");
     setNotice("");
@@ -475,13 +517,8 @@ export default function Home() {
       );
       setPreparing(false);
       await response;
-      if (isFirstMessage) {
-        const { chat: refreshed } = await api<{ chat: Chat }>(`/chats/${id}`);
-        setChats((current) =>
-          current.map((item) =>
-            item.id === id ? { ...item, title: refreshed.title } : item,
-          ),
-        );
+      if (isFirstMessage || ragBody) {
+        await refreshChatMetadata(id, previousVisibility, Boolean(ragBody));
       }
     } catch (error) {
       setError(errorText(error));
@@ -517,13 +554,14 @@ export default function Home() {
 
   async function regenerate(id?: string) {
     const ragBody =
-      ragEnabled && readySelectedDocument && activeRagStrategy
-        ? {
-            ragDocumentId: readySelectedDocument.id,
-            ragStrategy: activeRagStrategy,
-            acceptProcessing: true,
-          }
-        : undefined;
+      buildRagSelectionBody(
+        ragEnabled,
+        ragConsentAccepted,
+        documents,
+        ragSelection,
+        ragStrategy,
+        Date.now(),
+      ) ?? undefined;
     if (
       locked ||
       !activeId ||
@@ -531,6 +569,7 @@ export default function Home() {
       (ragEnabled && (!ragBody || !ragConsentAccepted))
     )
       return;
+    const previousVisibility = visibility;
     setError("");
     setStreamingSources([]);
     try {
@@ -542,6 +581,9 @@ export default function Home() {
           ...(ragBody ?? {}),
         },
       });
+      if (ragBody) {
+        await refreshChatMetadata(activeId, previousVisibility, true);
+      }
     } catch (error) {
       setError(errorText(error));
     }
@@ -601,7 +643,7 @@ export default function Home() {
     }
   }
 
-  async function uploadRagDocument(files: File[]) {
+  async function uploadRagDocuments(files: File[]) {
     if (locked || !files.length) return;
     if (!documentConfig?.enabled) {
       setRagError("Document chat is unavailable. Regular chat and file uploads still work.");
@@ -611,56 +653,169 @@ export default function Home() {
       setRagError("Consent to document processing before uploading a PDF.");
       return;
     }
-    if (files.length !== 1 || !files[0].name.toLowerCase().endsWith(".pdf")) {
-      setRagError("Choose one PDF file to use document chat.");
-      return;
-    }
-    const limits = effectiveDocumentLimits(documentConfig);
-    if (files[0].size > limits.maxUploadBytes) {
-      setRagError(
-        `This PDF exceeds the ${formatMiB(limits.maxUploadBytes)} upload limit.`,
-      );
-      return;
-    }
     setRagError("");
+    const batchStartedAt = Date.now();
+    const rows = files.map((file, index) => ({
+      file,
+      item: {
+        id: `${batchStartedAt}-${index}`,
+        name: file.name,
+        status: (index >= maxUploadBatchSize ? "failed" : "waiting") as
+          | "waiting"
+          | "failed",
+        message:
+          index >= maxUploadBatchSize
+            ? `Choose up to ${maxUploadBatchSize} PDFs at once.`
+            : "",
+      },
+    }));
+    setRagUploadQueue(rows.map((row) => row.item));
     setRagUploading(true);
+    let currentConfig = (await loadDocumentConfig()) ?? documentConfig;
+    setDocumentConfig(currentConfig);
+    let limits = effectiveDocumentLimits(currentConfig);
+    let currentDocuments = documents ? [...documents] : null;
+    const activeIds = new Set(
+      (currentDocuments ?? [])
+        .filter((document) => !isDocumentExpired(document, Date.now()))
+        .map((document) => document.id),
+    );
+    let remainingUploads = limits.remainingUploadsToday;
+    let remainingPages = limits.remainingPagesToday;
+    let slotsFull = false;
+    const patchItem = (id: string, patch: Partial<DocumentUploadItem>) => {
+      setRagUploadQueue((current) =>
+        current.map((item) => (item.id === id ? { ...item, ...patch } : item)),
+      );
+    };
     try {
-      const form = new FormData();
-      form.append("file", files[0]);
-      form.append("acceptProcessing", "true");
-      const created = await api<IndexedDocument>("/documents", {
-        method: "POST",
-        body: form,
-      });
-      setDocuments((current) => [
-        created,
-        ...(current ?? []).filter((document) => document.id !== created.id),
-      ]);
-      setDocumentsError("");
-      if (isDocumentExpired(created, Date.now())) {
-        setAutoSelectDocumentId("");
-        setRagError(
-          "This PDF has expired. Upload it again to use document chat.",
-        );
-      } else if (created.status === "ready") {
-        setSelectedDocumentId(created.id);
-        setAutoSelectDocumentId("");
-      } else if (created.status === "failed") {
-        setAutoSelectDocumentId("");
-        setRagError(
-          documentFailureMessage(
-            created,
-            limits.maxPages,
-            limits.maxUploadBytes,
-          ),
-        );
-      } else {
-        setAutoSelectDocumentId(created.id);
+      for (const [index, row] of rows.entries()) {
+        if (index >= maxUploadBatchSize) continue;
+        const { file } = row;
+        const itemId = row.item.id;
+        if (!file.name.toLowerCase().endsWith(".pdf")) {
+          patchItem(itemId, { status: "failed", message: "Choose a PDF file." });
+          continue;
+        }
+        if (file.size > limits.maxUploadBytes) {
+          patchItem(itemId, {
+            status: "failed",
+            message:
+              documentLimitMessage("pdf_too_large", currentConfig) ??
+              "This PDF exceeds the upload size limit.",
+          });
+          continue;
+        }
+        if (remainingPages !== null && remainingPages <= 0) {
+          patchItem(itemId, {
+            status: "failed",
+            message:
+              documentLimitMessage("daily_page_limit", currentConfig) ??
+              "Daily page limit reached.",
+          });
+          continue;
+        }
+        if (slotsFull || activeIds.size >= limits.maxActiveDocuments) {
+          patchItem(itemId, {
+            status: "failed",
+            message:
+              documentLimitMessage("active_document_limit", currentConfig) ??
+              "Active PDF limit reached.",
+          });
+          continue;
+        }
+        if (remainingUploads !== null && remainingUploads <= 0) {
+          patchItem(itemId, {
+            status: "failed",
+            message:
+              documentLimitMessage("daily_upload_limit", currentConfig) ??
+              "Daily upload limit reached.",
+          });
+          continue;
+        }
+        patchItem(itemId, {
+          status: "uploading",
+          message: `Uploading ${index + 1} of ${Math.min(rows.length, maxUploadBatchSize)}…`,
+        });
+        try {
+          const form = new FormData();
+          form.append("file", file);
+          form.append("acceptProcessing", "true");
+          const created = await api<IndexedDocument>("/documents", {
+            method: "POST",
+            body: form,
+          });
+          const existed =
+            currentDocuments?.some(
+              (document) => document.id === created.id,
+            ) ?? false;
+          const nowMs = Date.now();
+          const expired = isDocumentExpired(created, nowMs);
+          const nextDocuments = upsertDocument(currentDocuments, created);
+          currentDocuments = nextDocuments;
+          setDocuments(nextDocuments);
+          setDocumentsError("");
+          const nextLimits = effectiveDocumentLimits(currentConfig);
+          setRagSelection((current) => {
+            const synced = normalizeDocumentSelection(
+              current,
+              nextDocuments,
+              nowMs,
+            );
+            return expired || created.status === "failed"
+              ? synced
+              : withUploadedDocument(
+                  synced,
+                  created,
+                  nextDocuments,
+                  nowMs,
+                );
+          });
+          if (!expired) activeIds.add(created.id);
+          if (!existed && remainingUploads !== null)
+            remainingUploads = Math.max(0, remainingUploads - 1);
+          if (expired) {
+            patchItem(itemId, {
+              status: "failed",
+              message:
+                "This PDF has expired. Upload it again to use document chat.",
+            });
+          } else if (created.status === "failed") {
+            patchItem(itemId, {
+              status: "failed",
+              message: documentFailureMessage(
+                created,
+                nextLimits.maxPages,
+                nextLimits.maxUploadBytes,
+              ),
+              documentId: created.id,
+            });
+          } else {
+            patchItem(itemId, {
+              status: existed ? "duplicate" : "uploaded",
+              message: existed ? "Already in your PDFs." : "Uploaded",
+              documentId: created.id,
+            });
+          }
+          const refreshedConfig = await loadDocumentConfig();
+          if (refreshedConfig) {
+            currentConfig = refreshedConfig;
+            setDocumentConfig(refreshedConfig);
+            limits = effectiveDocumentLimits(refreshedConfig);
+            remainingUploads = limits.remainingUploadsToday;
+            remainingPages = limits.remainingPagesToday;
+          }
+        } catch (failure) {
+          const message = documentErrorMessage(failure, currentConfig);
+          patchItem(itemId, { status: "failed", message });
+          if (failure instanceof ApiError) {
+            if (failure.code === "daily_upload_limit") remainingUploads = 0;
+            // A smaller PDF can still fit after a page-budget rejection.
+            else if (failure.code === "active_document_limit")
+              slotsFull = true;
+          }
+        }
       }
-      const refreshedConfig = await loadDocumentConfig();
-      if (refreshedConfig) setDocumentConfig(refreshedConfig);
-    } catch (failure) {
-      setRagError(documentErrorMessage(failure, documentConfig));
     } finally {
       setRagUploading(false);
     }
@@ -672,6 +827,9 @@ export default function Home() {
         cache: "no-store",
       });
       setDocuments(list);
+      setRagSelection((current) =>
+        normalizeDocumentSelection(current, list, Date.now()),
+      );
       setDocumentsError("");
     } catch (error) {
       setDocumentsError(documentErrorMessage(error, documentConfig));
@@ -680,15 +838,40 @@ export default function Home() {
 
   function selectRagDocument(id: string) {
     if (locked) return;
+    const nowMs = Date.now();
+    const normalized = normalizeDocumentSelection(
+      ragSelection,
+      documents,
+      nowMs,
+    );
     const found = (documents ?? []).find((document) => document.id === id);
     if (
       !found ||
       found.status !== "ready" ||
-      isDocumentExpired(found, Date.now())
-    )
+      isDocumentExpired(found, nowMs)
+    ) {
+      setRagSelection(normalized);
       return;
-    setSelectedDocumentId(id);
-    setAutoSelectDocumentId("");
+    }
+    if (normalized.selected.includes(id)) {
+      setRagSelection({
+        ...normalized,
+        selected: normalized.selected.filter((item) => item !== id),
+      });
+      setRagError("");
+      return;
+    }
+    if (normalized.selected.length >= maxSelectedDocuments) {
+      setRagSelection(normalized);
+      setRagError(
+        `You can select up to ${maxSelectedDocuments} PDFs for one chat.`,
+      );
+      return;
+    }
+    setRagSelection({
+      ...normalized,
+      selected: [...normalized.selected, id],
+    });
     setRagError("");
   }
 
@@ -698,13 +881,20 @@ export default function Home() {
     setRagError("");
     try {
       await api(`/documents/${encodeURIComponent(id)}`, { method: "DELETE" });
-      setDocuments((current) =>
-        (current ?? []).filter((document) => document.id !== id),
+      const nextDocuments = (documents ?? []).filter(
+        (document) => document.id !== id,
       );
-      if (selectedDocumentId === id || autoSelectDocumentId === id)
-        setRagStrategy("kg");
-      setSelectedDocumentId((current) => (current === id ? "" : current));
-      setAutoSelectDocumentId((current) => (current === id ? "" : current));
+      setDocuments(nextDocuments);
+      const wasSelected =
+        ragSelection.selected.includes(id) ||
+        ragSelection.pending.includes(id);
+      if (wasSelected) setRagStrategy("kg");
+      setRagSelection((current) =>
+        normalizeDocumentSelection(current, nextDocuments, Date.now()),
+      );
+      setRagUploadQueue((current) =>
+        current.filter((item) => item.documentId !== id),
+      );
       setDocumentsError("");
       setNotice("PDF deleted.");
     } catch (failure) {
@@ -874,7 +1064,11 @@ export default function Home() {
           messages={chat.messages}
           status={chat.status}
           pendingLabel={
-            ragEnabled ? "Reading the PDF and preparing an answer…" : undefined
+            ragEnabled
+              ? selectedDocuments.length > 1
+                ? "Reading the PDFs and preparing an answer…"
+                : "Reading the PDF and preparing an answer…"
+              : undefined
           }
           error={error || chat.error?.message}
           votes={votes}
@@ -940,6 +1134,7 @@ export default function Home() {
             setRagError("");
             setRagStrategy("kg");
             setStreamingSources([]);
+            if (!enabled) setRagUploadQueue([]);
             if (enabled) void refreshDocuments();
           }}
           documentConfig={documentConfig}
@@ -948,8 +1143,9 @@ export default function Home() {
             setRagConsentAccepted(accepted);
             if (accepted) setRagError("");
           }}
-          ragDocument={readySelectedDocument}
+          ragSelectedDocuments={selectedDocuments}
           ragDocuments={documents}
+          ragUploadQueue={ragUploadQueue}
           ragDocumentsError={documentsError}
           ragNow={now}
           ragDeletingId={deletingDocumentId}
@@ -962,10 +1158,9 @@ export default function Home() {
           onRagDelete={(id) => void deleteRagDocument(id)}
           ragUploading={ragUploading}
           ragError={ragError}
-          onRagUpload={uploadRagDocument}
+          onRagUpload={uploadRagDocuments}
           onClearRagDocument={() => {
-            setSelectedDocumentId("");
-            setAutoSelectDocumentId("");
+            setRagSelection({ selected: [], pending: [] });
             setRagConsentAccepted(false);
             setRagError("");
             setRagStrategy("kg");

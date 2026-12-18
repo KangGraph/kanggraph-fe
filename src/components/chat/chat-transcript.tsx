@@ -20,6 +20,7 @@ import remarkGfm from "remark-gfm";
 import {
   resolveCitationSource,
   resolveFileUrl as defaultResolveFileUrl,
+  sourceLabel,
   type ResolvedCropSource,
   type ResolvedSource,
 } from "@/lib/api";
@@ -35,7 +36,7 @@ export type ChatTranscriptProps = {
   onRegenerate?: (id?: string) => void;
   onVote?: (id: string, vote: "up" | "down") => void;
   resolveFileUrl?: (url: string) => string | null;
-  resolveSourceUrl?: (url: string) => ResolvedSource | null;
+  resolveSourceUrl?: (url: string, title?: string) => ResolvedSource | null;
   streamingSources?: ResolvedSource[];
   children?: ReactNode;
 };
@@ -94,12 +95,12 @@ function SourceStrip({
             key={`crop-${source.cropUrl}-${index}`}
             type="button"
             onClick={() => onOpen(source)}
-            aria-label={`Open source image preview for page ${source.page}`}
+            aria-label={`Open source image preview for ${sourceLabel(source)}`}
             className="flex max-w-full items-center gap-2 rounded-xl border bg-card p-1.5 pr-3 text-left text-xs font-medium transition-colors hover:bg-muted"
           >
             <SourceThumbnail src={source.cropUrl} />
             <span className="flex min-w-0 flex-col">
-              <span>Page {source.page}</span>
+              <span className="truncate">{sourceLabel(source)}</span>
               <span className="text-[11px] font-normal text-muted-foreground">
                 View source
               </span>
@@ -111,10 +112,10 @@ function SourceStrip({
             href={source.pdfUrl}
             target="_blank"
             rel="noreferrer"
-            aria-label={`Open PDF page ${source.page} in a new tab`}
+            aria-label={`Open PDF for ${sourceLabel(source)} in a new tab`}
             className="inline-flex max-w-full rounded-full border bg-card px-2.5 py-1 text-xs font-medium underline-offset-2 hover:underline"
           >
-            Page {source.page}
+            {sourceLabel(source)}
           </a>
         ),
       )}
@@ -189,7 +190,7 @@ export function ChatTranscript({
               const persistedSources = uniqueSources(
                 message.parts.flatMap((part) => {
                   if (part.type !== "source-url") return [];
-                  const source = sourceResolver(part.url);
+                  const source = sourceResolver(part.url, part.title);
                   return source ? [source] : [];
                 }),
               );
@@ -471,7 +472,7 @@ export function ChatTranscript({
           <div className="flex max-h-[90dvh] flex-col">
             <header className="flex min-h-12 items-center justify-between gap-3 border-b px-4 py-2">
               <h2 id={previewTitleId} className="text-sm font-semibold">
-                Page {preview.page}
+                {sourceLabel(preview)}
               </h2>
               <button
                 type="button"
@@ -490,7 +491,7 @@ export function ChatTranscript({
               ) : (
                 <Image
                   src={preview.cropUrl}
-                  alt={`Source image for PDF page ${preview.page}`}
+                  alt={`Source image for ${sourceLabel(preview)}`}
                   width={1200}
                   height={1600}
                   unoptimized
@@ -501,7 +502,7 @@ export function ChatTranscript({
             </div>
             <footer className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-3 text-xs">
               <span className="text-muted-foreground">
-                Page {preview.page} source image
+                {sourceLabel(preview)} source image
               </span>
               <a
                 href={preview.pdfUrl}

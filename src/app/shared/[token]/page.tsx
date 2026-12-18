@@ -4,9 +4,21 @@ import type { UIMessage } from "ai";
 import { Globe } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ChatTranscript } from "@/components/chat/chat-transcript";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 
 type SharedChat = { chat: { title: string }; messages: UIMessage[] };
+
+function sharedErrorText(failure: unknown) {
+  if (failure instanceof ApiError) {
+    if (failure.code === "private_document_chat" || failure.status === 403)
+      return "This conversation can’t be shared because it uses private PDF documents.";
+    if (failure.status === 404 || failure.status === 410)
+      return "This shared link is no longer available.";
+  }
+  return failure instanceof Error
+    ? failure.message
+    : "Could not open this conversation.";
+}
 
 export default function SharedChatPage({
   params,
@@ -26,12 +38,7 @@ export default function SharedChatPage({
         if (current) setData(value);
       })
       .catch((failure: unknown) => {
-        if (current)
-          setError(
-            failure instanceof Error
-              ? failure.message
-              : "Could not open this conversation.",
-          );
+        if (current) setError(sharedErrorText(failure));
       });
     return () => {
       current = false;
