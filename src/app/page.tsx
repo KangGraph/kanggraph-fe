@@ -27,7 +27,9 @@ import {
   documentErrorMessage,
   documentFailureMessage,
   documentStrategies,
+  effectiveDocumentLimits,
   effectiveDocumentStrategy,
+  formatMiB,
   isDocumentExpired,
   type DocumentConfig,
   type IndexedDocument,
@@ -109,7 +111,9 @@ async function loadWorkspace() {
 
 async function loadDocumentConfig() {
   try {
-    return await api<DocumentConfig>("/documents/config");
+    return await api<DocumentConfig>("/documents/config", {
+      cache: "no-store",
+    });
   } catch {
     return null;
   }
@@ -611,11 +615,11 @@ export default function Home() {
       setRagError("Choose one PDF file to use document chat.");
       return;
     }
-    if (files[0].size > documentConfig.maxUploadBytes) {
-      const maxUploadMiB = (
-        documentConfig.maxUploadBytes / 1_048_576
-      ).toLocaleString(undefined, { maximumFractionDigits: 2 });
-      setRagError(`This PDF exceeds the ${maxUploadMiB} MiB upload limit.`);
+    const limits = effectiveDocumentLimits(documentConfig);
+    if (files[0].size > limits.maxUploadBytes) {
+      setRagError(
+        `This PDF exceeds the ${formatMiB(limits.maxUploadBytes)} upload limit.`,
+      );
       return;
     }
     setRagError("");
@@ -643,12 +647,20 @@ export default function Home() {
         setAutoSelectDocumentId("");
       } else if (created.status === "failed") {
         setAutoSelectDocumentId("");
-        setRagError(documentFailureMessage(created, documentConfig.maxPages));
+        setRagError(
+          documentFailureMessage(
+            created,
+            limits.maxPages,
+            limits.maxUploadBytes,
+          ),
+        );
       } else {
         setAutoSelectDocumentId(created.id);
       }
+      const refreshedConfig = await loadDocumentConfig();
+      if (refreshedConfig) setDocumentConfig(refreshedConfig);
     } catch (failure) {
-      setRagError(documentErrorMessage(failure));
+      setRagError(documentErrorMessage(failure, documentConfig));
     } finally {
       setRagUploading(false);
     }
@@ -662,7 +674,7 @@ export default function Home() {
       setDocuments(list);
       setDocumentsError("");
     } catch (error) {
-      setDocumentsError(documentErrorMessage(error));
+      setDocumentsError(documentErrorMessage(error, documentConfig));
     }
   }
 
@@ -696,7 +708,7 @@ export default function Home() {
       setDocumentsError("");
       setNotice("PDF deleted.");
     } catch (failure) {
-      setRagError(documentErrorMessage(failure));
+      setRagError(documentErrorMessage(failure, documentConfig));
     } finally {
       setDeletingDocumentId("");
     }

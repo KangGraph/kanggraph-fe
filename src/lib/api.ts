@@ -5,6 +5,7 @@ export class ApiError extends Error {
   constructor(
     public readonly status: number,
     message: string,
+    public readonly code?: string,
   ) {
     super(message);
   }
@@ -201,11 +202,20 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     const error = await response
       .json()
       .catch(() => ({ message: response.statusText }));
+    const payload: Record<string, unknown> =
+      error && typeof error === "object" ? error : {};
+    const rawMessage = payload.message;
+    const message = Array.isArray(rawMessage)
+      ? rawMessage
+          .filter((item): item is string => typeof item === "string")
+          .join(". ")
+      : typeof rawMessage === "string"
+        ? rawMessage
+        : "";
     throw new ApiError(
       response.status,
-      Array.isArray(error.message)
-        ? error.message.join(". ")
-        : error.message || "Request failed",
+      message || "Request failed",
+      typeof payload.code === "string" ? payload.code : undefined,
     );
   }
   if (response.status === 204) return undefined as T;
