@@ -13,6 +13,8 @@ import { useRef, useState } from "react";
 import {
   documentFailureMessage,
   documentStrategies,
+  effectiveDocumentLimits,
+  formatMiB,
   isDocumentExpired,
   retrievalStrategies,
   type DocumentConfig,
@@ -26,12 +28,6 @@ const documentStatusLabels: Record<IndexedDocument["status"], string> = {
   ready: "Ready",
   failed: "Failed",
 };
-
-function formatMiB(bytes: number) {
-  return `${(bytes / 1_048_576).toLocaleString(undefined, {
-    maximumFractionDigits: 2,
-  })} MiB`;
-}
 
 function expiryLabel(expiresAt: string, now: number) {
   const timestamp = Date.parse(expiresAt);
@@ -98,13 +94,25 @@ export function ChatComposer(props: ChatComposerProps) {
   const fileRef = useRef<HTMLInputElement>(null);
   const ragFileRef = useRef<HTMLInputElement>(null);
   const config = props.documentConfig;
+  const limits = effectiveDocumentLimits(config);
   const uploadLimit =
     config?.enabled
-      ? `${formatMiB(config.maxUploadBytes)} and ${config.maxPages} pages`
+      ? `${formatMiB(limits.maxUploadBytes)} and ${limits.maxPages} pages`
       : "";
+  const pagesLeftToday =
+    limits.remainingPagesToday !== null
+      ? ` (${limits.remainingPagesToday} left today)`
+      : "";
+  const uploadsLeftToday =
+    limits.remainingUploadsToday !== null
+      ? ` (${limits.remainingUploadsToday} left today)`
+      : "";
+  const pageBudget = config?.maxPagesPerDay
+    ? ` ${limits.maxPagesPerDay} pages per day${pagesLeftToday};`
+    : "";
   const documentLimits =
     config?.enabled
-      ? `PDFs up to ${formatMiB(config.maxUploadBytes)} and ${config.maxPages} pages; ${config.maxActiveDocuments} active PDFs; ${config.maxUploadsPerDay} uploads per day; stored ${config.retentionHours} hours.`
+      ? `PDFs up to ${uploadLimit};${pageBudget} ${limits.maxActiveDocuments} active PDFs; ${limits.maxUploadsPerDay} uploads per day${uploadsLeftToday}; stored ${limits.retentionHours} hours. Daily limits reset at 00:00 UTC.`
       : "";
   const ragDescription = props.ragEnabled
     ? "Document chat is on. Pick a ready PDF and strategy below."
@@ -225,8 +233,7 @@ export function ChatComposer(props: ChatComposerProps) {
               page crops, and your questions go to the configured LLM. Vector
               text and questions go to Cloudflare. KangGraph keeps stored PDFs,
               vectors, crops, and index for{" "}
-              {config?.retentionHours ?? 24} hours after upload, then cleans them
-              up.
+              {limits.retentionHours} hours after upload, then cleans them up.
             </p>
           </section>
           <label
@@ -378,7 +385,8 @@ export function ChatComposer(props: ChatComposerProps) {
             error={props.ragDocumentsError}
             selectedId={props.ragDocument?.id ?? ""}
             now={props.ragNow}
-            maxPages={config?.maxPages}
+            maxPages={limits.maxPages}
+            maxUploadBytes={limits.maxUploadBytes}
             disabled={Boolean(
               props.disabled ||
                 props.busy ||
@@ -543,6 +551,7 @@ function DocumentLibrary({
   selectedId,
   now,
   maxPages,
+  maxUploadBytes,
   disabled,
   deletingId,
   onRetry,
@@ -554,6 +563,7 @@ function DocumentLibrary({
   selectedId: string;
   now: number;
   maxPages?: number;
+  maxUploadBytes?: number;
   disabled: boolean;
   deletingId: string;
   onRetry: () => void;
@@ -611,7 +621,7 @@ function DocumentLibrary({
                 : null;
             const failure =
               !expired && document.status === "failed"
-                ? documentFailureMessage(document, maxPages)
+                ? documentFailureMessage(document, maxPages, maxUploadBytes)
                 : "";
             return (
               <li

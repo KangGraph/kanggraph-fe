@@ -30,6 +30,10 @@ Manual approval gates (not performed or verified by this branch):
 - **Approved deployment:** obtain explicit human approval before merging or deploying. Pushing to `main` triggers the Fly.io workflow and requires the `FLY_API_TOKEN` secret; no deployment, secret change, or live Fly verification was performed here.
 - **No prebuilt corpus:** confirm that launching the demo without a prebuilt corpus is the approved scope. The frontend bundles or seeds none.
 
+## Document upload limits
+
+Roll out the private worker first, then the API migration and API, then the frontend. The authenticated `/api/v1/documents/config` response supplies the limits and remaining daily allowances. The demo defaults to 5 MiB and 50 pages per PDF, 5 active PDFs, 10 uploads and 100 pages per user per UTC day, and 24-hour retention. Deleting a PDF frees an active slot but does not restore daily allowances. Remaining counts refresh on successful upload or reload. Ordinary chat attachments are unaffected.
+
 ## Fly.io deployment
 
 Pushes to `main` deploy the `kanggraph-fe` app in Singapore (`sin`) using Fly.io. Configure the GitHub Actions repository secret `FLY_API_TOKEN` with a Fly API token before enabling deployments. One-time setup: create the Fly app named `kanggraph-fe` in `sin` (for example, `fly apps create kanggraph-fe`). The workflow does not create Fly resources or deploy on pull requests.
