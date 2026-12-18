@@ -11,14 +11,16 @@ import {
 import Image from "next/image";
 import { useRef, useState } from "react";
 import {
+  commonDocumentStrategies,
   documentFailureMessage,
-  documentStrategies,
   effectiveDocumentLimits,
   formatMiB,
   isDocumentExpired,
+  maxSelectedDocuments,
   retrievalStrategies,
   type DocumentConfig,
   type IndexedDocument,
+  type DocumentUploadItem,
   type RetrievalStrategy,
 } from "@/lib/documents";
 
@@ -74,8 +76,9 @@ export type ChatComposerProps = {
   documentConfig: DocumentConfig | null;
   ragConsentAccepted: boolean;
   onRagConsentChange: (accepted: boolean) => void;
-  ragDocument: IndexedDocument | null;
+  ragSelectedDocuments: IndexedDocument[];
   ragDocuments: IndexedDocument[] | null;
+  ragUploadQueue: DocumentUploadItem[];
   ragDocumentsError: string;
   ragNow: number;
   ragDeletingId: string;
@@ -115,7 +118,7 @@ export function ChatComposer(props: ChatComposerProps) {
       ? `PDFs up to ${uploadLimit};${pageBudget} ${limits.maxActiveDocuments} active PDFs; ${limits.maxUploadsPerDay} uploads per day${uploadsLeftToday}; stored ${limits.retentionHours} hours. Daily limits reset at 00:00 UTC.`
       : "";
   const ragDescription = props.ragEnabled
-    ? "Document chat is on. Pick a ready PDF and strategy below."
+    ? `Document chat is on. Pick up to ${maxSelectedDocuments} ready PDFs and a shared strategy below.`
     : !props.documentConfig
       ? "Document chat status is unavailable. Regular chat and file uploads stay available."
       : !props.documentConfig.enabled
@@ -123,29 +126,44 @@ export function ChatComposer(props: ChatComposerProps) {
         : props.attachments.length || props.uploading
           ? "Remove regular attachments before enabling document chat."
           : "Off by default. Regular chat and file uploads stay unchanged.";
-  const artifactReady = Boolean(
-    props.ragDocument &&
-      props.ragDocument.status === "ready" &&
-      !isDocumentExpired(props.ragDocument, props.ragNow),
-  );
-  const strategies = props.ragDocument
-    ? documentStrategies(props.ragDocument)
-    : [];
-  const strategyReady = artifactReady && strategies.includes(props.ragStrategy);
+  const selectedDocuments = props.ragSelectedDocuments;
+  const selectionReady =
+    selectedDocuments.length > 0 &&
+    selectedDocuments.every(
+      (document) =>
+        document.status === "ready" &&
+        !isDocumentExpired(document, props.ragNow),
+    );
+  const strategies = commonDocumentStrategies(selectedDocuments);
+  const strategyReady =
+    selectionReady && strategies.includes(props.ragStrategy);
+  const selectedTitle = selectedDocuments.length
+    ? selectedDocuments.map((document) => document.name).join(", ")
+    : undefined;
+  const selectedLabel =
+    selectedDocuments.length === 0
+      ? "No PDFs selected"
+      : selectedDocuments.length === 1
+        ? selectedDocuments[0]!.name
+        : `${selectedDocuments.length} PDFs selected: ${selectedDocuments
+            .map((document) => document.name)
+            .join(", ")}`;
   const ragStatusError = props.ragError;
   const ragStatus = props.ragUploading
-    ? "Uploading PDF…"
-    : !props.ragDocument
+    ? "Uploading PDFs…"
+    : !selectedDocuments.length
       ? props.ragConsentAccepted
-        ? `Choose a PDF to upload, or select a ready PDF below (${uploadLimit} max).`
+        ? `Choose PDFs to upload, or select ready PDFs below (up to ${maxSelectedDocuments} selected; ${uploadLimit} max each).`
         : "Read the notice and consent before uploading or sending a PDF."
-      : !artifactReady
-        ? "This PDF is not ready yet. Wait for indexing or choose another PDF."
+      : !selectionReady
+        ? "Selected PDFs must all be ready and unexpired."
         : !strategies.length
-          ? "This PDF has no ready retrieval strategy yet."
+          ? "These PDFs have no common ready retrieval strategy."
           : !strategyReady
-            ? "Choose a ready retrieval strategy for this PDF."
-            : "Ready to answer questions from this PDF.";
+            ? "Choose a strategy available on every selected PDF."
+            : selectedDocuments.length === 1
+              ? "Ready to answer questions from this PDF."
+              : `Ready to answer questions from ${selectedDocuments.length} PDFs.`;
   const canSend = Boolean(
     (props.value.trim() || (!props.ragEnabled && props.attachments.length)) &&
     props.modelId &&
@@ -266,9 +284,9 @@ export function ChatComposer(props: ChatComposerProps) {
             <div className="min-w-0 flex-1">
               <p
                 className="truncate text-xs font-medium"
-                title={props.ragDocument?.name}
+                title={selectedTitle}
               >
-                {props.ragDocument?.name ?? "No PDF selected"}
+                {selectedLabel}
               </p>
               <p
                 role={ragStatusError ? "alert" : "status"}
@@ -291,9 +309,9 @@ export function ChatComposer(props: ChatComposerProps) {
               }
               className="min-h-10 rounded-lg border border-border/60 px-3 text-xs font-medium hover:bg-muted disabled:opacity-50"
             >
-              {props.ragUploading ? "Uploading…" : "Upload PDF"}
+              {props.ragUploading ? "Uploading…" : "Upload PDFs"}
             </button>
-            {props.ragDocument && (
+            {selectedDocuments.length > 0 && (
               <button
                 type="button"
                 onClick={props.onClearRagDocument}
@@ -303,7 +321,11 @@ export function ChatComposer(props: ChatComposerProps) {
                   props.ragUploading ||
                   Boolean(props.ragDeletingId)
                 }
-                aria-label={`Deselect ${props.ragDocument.name}`}
+                aria-label={
+                  selectedDocuments.length === 1
+                    ? `Deselect ${selectedDocuments[0]!.name}`
+                    : "Deselect all selected PDFs"
+                }
                 className="min-h-10 rounded-lg px-3 text-xs text-muted-foreground hover:bg-muted disabled:opacity-50"
               >
                 Deselect
@@ -312,26 +334,36 @@ export function ChatComposer(props: ChatComposerProps) {
             <input
               ref={ragFileRef}
               type="file"
+              multiple
               accept=".pdf,application/pdf"
               className="hidden"
               disabled={!props.ragConsentAccepted || !config?.enabled}
               onChange={(event) => {
-                if (event.target.files)
+                if (event.target.files?.length)
                   props.onRagUpload(Array.from(event.target.files));
                 event.currentTarget.value = "";
               }}
             />
           </div>
+          {props.ragUploadQueue.length > 0 && (
+            <UploadQueue
+              items={props.ragUploadQueue}
+              documents={props.ragDocuments}
+              now={props.ragNow}
+              maxPages={limits.maxPages}
+              maxUploadBytes={limits.maxUploadBytes}
+            />
+          )}
           <fieldset
             disabled={
-              !artifactReady ||
+              !selectionReady ||
               props.disabled ||
               props.busy ||
               props.ragUploading ||
               Boolean(props.ragDeletingId)
             }
             aria-describedby="document-rag-strategy-help"
-            className={`shrink-0 rounded-lg border border-border/50 px-2.5 py-2 ${!artifactReady ? "opacity-75" : ""}`}
+            className={`shrink-0 rounded-lg border border-border/50 px-2.5 py-2 ${!selectionReady ? "opacity-75" : ""}`}
           >
             <legend className="text-xs font-medium">
               Retrieval strategy
@@ -353,7 +385,7 @@ export function ChatComposer(props: ChatComposerProps) {
                       onChange={() => {
                         if (available) props.onRagStrategyChange(strategy);
                       }}
-                      disabled={!artifactReady || !available}
+                      disabled={!selectionReady || !available}
                       className="size-3.5 accent-foreground"
                     />
                     <span>
@@ -371,19 +403,19 @@ export function ChatComposer(props: ChatComposerProps) {
               id="document-rag-strategy-help"
               className="mt-1 text-[11px] text-muted-foreground"
             >
-              {!props.ragDocument
-                ? "Select a ready PDF to see available retrieval strategies."
-                : !artifactReady
-                  ? "Choose a strategy once this PDF is ready and unexpired."
+              {!selectedDocuments.length
+                ? "Select one or more ready PDFs to see strategies available on all of them."
+                : !selectionReady
+                  ? "Choose a strategy once every selected PDF is ready and unexpired."
                   : !strategies.length
-                    ? "This PDF has no ready retrieval strategy."
-                    : "KG is the default. Only strategies ready for this PDF can run."}
+                    ? "These PDFs have no common ready retrieval strategy."
+                    : "KG is the default. Only strategies ready on every selected PDF can run."}
             </p>
           </fieldset>
           <DocumentLibrary
             documents={props.ragDocuments}
             error={props.ragDocumentsError}
-            selectedId={props.ragDocument?.id ?? ""}
+            selectedIds={selectedDocuments.map((document) => document.id)}
             now={props.ragNow}
             maxPages={limits.maxPages}
             maxUploadBytes={limits.maxUploadBytes}
@@ -545,10 +577,140 @@ export function ChatComposer(props: ChatComposerProps) {
   );
 }
 
+function UploadQueue({
+  items,
+  documents,
+  now,
+  maxPages,
+  maxUploadBytes,
+}: {
+  items: DocumentUploadItem[];
+  documents: IndexedDocument[] | null;
+  now: number;
+  maxPages?: number;
+  maxUploadBytes?: number;
+}) {
+  const completed = items.filter(
+    (item) =>
+      item.status === "uploaded" ||
+      item.status === "duplicate" ||
+      item.status === "failed",
+  ).length;
+  return (
+    <section aria-labelledby="upload-queue-heading" className="shrink-0">
+      <div className="flex items-center justify-between gap-2">
+        <h3 id="upload-queue-heading" className="text-xs font-medium">
+          Upload queue
+        </h3>
+        <span className="text-[11px] text-muted-foreground">
+          {completed} of {items.length} done
+        </span>
+      </div>
+      <ul
+        aria-label="PDF upload queue"
+        className="mt-1.5 flex max-h-32 flex-col gap-1 overflow-y-auto pr-1"
+      >
+        {items.map((item) => {
+          const document = item.documentId
+            ? (documents ?? []).find(
+                (candidate) => candidate.id === item.documentId,
+              )
+            : undefined;
+          const expired = document
+            ? isDocumentExpired(document, now)
+            : false;
+          let failed = item.status === "failed";
+          let statusText = item.message;
+          if (item.status === "waiting") statusText = "Waiting";
+          else if (item.status === "uploading")
+            statusText = item.message || "Uploading…";
+          else if (item.status === "duplicate")
+            statusText = item.message || "Already in your PDFs.";
+          else if (item.status === "uploaded") {
+            if (document) {
+              if (expired) statusText = "Expired";
+              else if (document.status === "failed") {
+                failed = true;
+                statusText = documentFailureMessage(
+                  document,
+                  maxPages,
+                  maxUploadBytes,
+                );
+              } else if (document.status === "ready") {
+                statusText =
+                  item.message === "Already in your PDFs."
+                    ? item.message
+                    : "Ready";
+              } else {
+                const label = documentStatusLabels[document.status];
+                const detail = document.stage
+                  ? `${label} · Stage: ${document.stage}`
+                  : label;
+                statusText =
+                  item.message === "Already in your PDFs."
+                    ? `${item.message} (${detail})`
+                    : detail;
+              }
+            } else statusText = item.message || "Uploaded";
+          } else if (!statusText) statusText = "Upload failed.";
+          const progress =
+            document &&
+            !expired &&
+            document.status !== "failed" &&
+            document.status !== "ready" &&
+            document.processedPages !== null &&
+            document.totalPages !== null &&
+            document.totalPages > 0
+              ? Math.min(
+                  Math.max(document.processedPages, 0),
+                  document.totalPages,
+                )
+              : null;
+          return (
+            <li
+              key={item.id}
+              className="rounded-md border border-border/50 px-2 py-1.5"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <p
+                  className="min-w-0 flex-1 truncate text-xs font-medium"
+                  title={item.name}
+                >
+                  {item.name}
+                </p>
+                <p
+                  role={failed ? "alert" : "status"}
+                  className={`max-w-[65%] text-right text-[11px] ${failed ? "text-destructive" : "text-muted-foreground"}`}
+                >
+                  {statusText}
+                </p>
+              </div>
+              {document && progress !== null && document.totalPages !== null && (
+                <div className="mt-1">
+                  <p className="text-[11px] text-muted-foreground">
+                    Processed {document.processedPages} of {document.totalPages}{" "}
+                    pages
+                  </p>
+                  <progress
+                    aria-label={`${item.name} upload processing progress`}
+                    value={progress}
+                    max={document.totalPages ?? undefined}
+                    className="mt-1 block h-1 w-full"
+                  />
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 function DocumentLibrary({
   documents,
   error,
-  selectedId,
+  selectedIds,
   now,
   maxPages,
   maxUploadBytes,
@@ -560,7 +722,7 @@ function DocumentLibrary({
 }: {
   documents: IndexedDocument[] | null;
   error: string;
-  selectedId: string;
+  selectedIds: string[];
   now: number;
   maxPages?: number;
   maxUploadBytes?: number;
@@ -573,9 +735,14 @@ function DocumentLibrary({
   return (
     <section aria-labelledby="document-library-heading">
       <div className="flex items-center justify-between gap-2">
-        <h3 id="document-library-heading" className="text-xs font-medium">
-          Your PDFs
-        </h3>
+        <div className="flex items-center gap-2">
+          <h3 id="document-library-heading" className="text-xs font-medium">
+            Your PDFs
+          </h3>
+          <span className="text-[11px] text-muted-foreground">
+            {selectedIds.length}/{maxSelectedDocuments} selected
+          </span>
+        </div>
         <button
           type="button"
           onClick={onRetry}
@@ -598,7 +765,7 @@ function DocumentLibrary({
         )
       ) : documents.length === 0 ? (
         <p className="mt-1 text-xs text-muted-foreground">
-          No PDFs yet. Upload a PDF to start document chat.
+          No PDFs yet. Upload PDFs to start document chat.
         </p>
       ) : (
         <ul
@@ -607,7 +774,7 @@ function DocumentLibrary({
         >
           {documents.map((document) => {
             const expired = isDocumentExpired(document, now);
-            const selected = selectedId === document.id;
+            const selected = selectedIds.includes(document.id);
             const progress =
               document.status !== "failed" &&
               document.status !== "ready" &&
@@ -679,8 +846,13 @@ function DocumentLibrary({
                       <button
                         type="button"
                         aria-pressed={selected}
+                        title={
+                          selected
+                            ? `Deselect ${document.name}`
+                            : `Select ${document.name}`
+                        }
                         onClick={() => onSelect(document.id)}
-                        disabled={disabled || selected}
+                        disabled={disabled}
                         className="min-h-8 rounded-md border border-border/60 px-2 text-[11px] font-medium hover:bg-muted disabled:opacity-60"
                       >
                         {selected ? "Selected" : "Use for chat"}
