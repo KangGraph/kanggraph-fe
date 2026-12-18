@@ -332,6 +332,7 @@ export function ChatComposer(props: ChatComposerProps) {
             <div className="mt-1 flex flex-wrap gap-2">
               {retrievalStrategies.map((strategy) => {
                 const available = strategies.includes(strategy);
+                if (strategy === "hybrid" && !available) return null;
                 return (
                   <label
                     key={strategy}
@@ -349,7 +350,11 @@ export function ChatComposer(props: ChatComposerProps) {
                       className="size-3.5 accent-foreground"
                     />
                     <span>
-                      {strategy === "kg" ? "KG (default)" : "Vector"}
+                      {strategy === "kg"
+                        ? "KG (default)"
+                        : strategy === "vector"
+                          ? "Vector"
+                          : "Hybrid"}
                     </span>
                   </label>
                 );
@@ -360,7 +365,7 @@ export function ChatComposer(props: ChatComposerProps) {
               className="mt-1 text-[11px] text-muted-foreground"
             >
               {!props.ragDocument
-                ? "Select a ready PDF to enable KG or vector retrieval."
+                ? "Select a ready PDF to see available retrieval strategies."
                 : !artifactReady
                   ? "Choose a strategy once this PDF is ready and unexpired."
                   : !strategies.length
