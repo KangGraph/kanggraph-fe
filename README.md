@@ -1,11 +1,17 @@
 # KangGraph frontend
 
-The frontend runs on port 3000 and proxies browser API requests from `/api/v1` to the Nest API. The proxy target defaults to `http://localhost:3001`; set `API_PROXY_TARGET` to override it. Fly's Docker build targets `https://kanggraph-be.fly.dev`, keeping session cookies same-origin in the browser.
+Next.js app for the KangGraph chat interface. It runs on port 3000 and proxies browser requests from `/api/v1/*` to the Nest API.
+
+## Local development
+
+Use the Node version in [.nvmrc](.nvmrc) and the pnpm version pinned in [package.json](package.json):
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm dev
 ```
+
+`API_PROXY_TARGET` overrides the proxy target, which defaults to `http://localhost:3001`. `NEXT_PUBLIC_API_BASE_URL` overrides the `/api/v1` base URL used by the client. The [Dockerfile](Dockerfile) sets the proxy target to `https://kanggraph-be.fly.dev`, keeping session cookies same-origin in the browser.
 
 Authentication uses same-site HttpOnly cookies. Never put provider API keys in frontend environment variables.
 
@@ -36,4 +42,9 @@ Roll out the private worker first, then the API migration and API, then the fron
 
 ## Fly.io deployment
 
-Pushes to `main` deploy the `kanggraph-fe` app in Singapore (`sin`) using Fly.io. Configure the GitHub Actions repository secret `FLY_API_TOKEN` with a Fly API token before enabling deployments. One-time setup: create the Fly app named `kanggraph-fe` in `sin` (for example, `fly apps create kanggraph-fe`). The workflow does not create Fly resources or deploy on pull requests.
+Pushes to `main` deploy the `kanggraph-fe` app in Singapore (`sin`) via the [deploy workflow](.github/workflows/deploy.yml). One-time setup:
+
+1. Create the Fly app named `kanggraph-fe` (for example, `fly apps create kanggraph-fe`). [fly.toml](fly.toml) sets `primary_region = "sin"`.
+2. Add the `FLY_API_TOKEN` GitHub Actions repository secret with a Fly API token.
+
+The workflow does not create Fly resources or deploy pull requests.
